@@ -38,25 +38,34 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
     // (initial session, token refresh, etc. would otherwise refetch it).
     let profileUserId: string | null = null;
 
-    const fetchProfile = async (userId: string) => {
+    // A failed request (network blip, expired token being refreshed, laptop
+    // waking up) must never clear the profile: the dashboard treats "no
+    // profile" as signed out and sends the user to the login page. So the
+    // profile is only replaced by a real row, and failures are retried.
+    const fetchProfile = async (userId: string, attempt = 0): Promise<void> => {
       profileUserId = userId;
-      try {
-        const { data: profileData } = await supabase
-          .from('profiles')
-          .select('*')
-          .eq('user_id', userId)
-          .single();
+      const { data: profileData, error } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('user_id', userId)
+        .maybeSingle();
+      if (!mounted || profileUserId !== userId) return;
 
-        if (mounted && profileUserId === userId) {
-          setProfile(profileData);
-          setLoading(false);
-        }
-      } catch (error) {
-        console.error('Error fetching profile:', error);
-        if (mounted) {
-          setLoading(false);
-        }
+      if (profileData) {
+        setProfile(profileData);
+        setLoading(false);
+        return;
       }
+      if (error && attempt < 4) {
+        console.warn('Profile not loaded, retrying:', error.message);
+        window.setTimeout(() => {
+          if (mounted && profileUserId === userId) void fetchProfile(userId, attempt + 1);
+        }, 800 * 2 ** attempt);
+        return;
+      }
+      // No profile row at all (or still failing after retries).
+      if (error) console.error('Error fetching profile:', error);
+      setLoading(false);
     };
 
     // Fires INITIAL_SESSION on subscribe, so no separate getSession() call is needed
@@ -104,18 +113,14 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
 
   const refreshProfile = async () => {
     if (!user) return;
-    
-    try {
-      const { data: profileData } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('user_id', user.id)
-        .single();
-      
-      setProfile(profileData);
-    } catch (error) {
-      console.error('Error refreshing profile:', error);
-    }
+    const { data: profileData, error } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('user_id', user.id)
+      .maybeSingle();
+    // Keep the current profile when the request fails (see fetchProfile).
+    if (error) console.error('Error refreshing profile:', error);
+    else if (profileData) setProfile(profileData);
   };
 
   const value = {

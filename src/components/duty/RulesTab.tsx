@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Section } from './shared';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { useToast } from '@/hooks/use-toast';
-import { Loader2, Plus, X } from 'lucide-react';
+import { Loader2, Plus, SlidersHorizontal, X } from 'lucide-react';
 import { saveRules, type SessionRules } from '@/lib/duty/store';
 import { useLookups, type TabProps } from './lookups';
 
@@ -47,13 +47,17 @@ export function RulesTab({ sessionId, data, rules, onSaved, onError }: TabProps 
     }
   };
 
+  const summary = [
+    `${rules.preferredDuties}–${rules.maxDuties} duties each`,
+    `${rules.smallSeniors}S+${rules.smallJuniors}J below ${rules.pcThreshold} PCs, ${rules.largeSeniors}S+${rules.largeJuniors}J above`,
+    rules.avoidOwnCollege ? 'not at own college' : 'own college allowed',
+    rules.blocked.length ? `${rules.blocked.length} blocked` : '',
+  ].filter(Boolean).join(' · ');
+
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Allocation rules</CardTitle>
-        <CardDescription>Seats per centre come from its PCs. Seniors always come first.</CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-6">
+    <Section title="Allocation rules" icon={SlidersHorizontal} summary={summary}>
+      <div className="space-y-6">
+        <p className="text-sm text-muted-foreground">Seats per centre come from its PCs. Seniors always come first.</p>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {NUMBERS.map(({ key, label }) => (
             <div key={key} className="space-y-1.5">
@@ -143,7 +147,7 @@ export function RulesTab({ sessionId, data, rules, onSaved, onError }: TabProps 
           </Button>
           {dirty && <Button variant="ghost" onClick={() => setDraft(rules)}>Reset</Button>}
         </div>
-      </CardContent>
-    </Card>
+      </div>
+    </Section>
   );
 }

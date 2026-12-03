@@ -851,16 +851,44 @@ function keepLocal(contacts: Contacts) {
   }
 }
 
+/**
+ * Last contacts loaded in this tab. The Letters and Allocate tabs both need
+ * them; with this they show at once instead of empty until the database answers.
+ */
+let contactsCache: Contacts | null = null;
+
+/** Contacts already known in this tab (or this browser), without a database call. */
+export function cachedContacts(chairName?: string | null): Contacts | null {
+  if (contactsCache) return contactsCache;
+  const local = localContacts();
+  return local ? latestContacts([local], chairName) : null;
+}
+
 /** Chairperson and coordinators, as last saved. */
 export async function loadContacts(chairName?: string | null): Promise<Contacts> {
   const { data: row, error } = await supabase.from('duty_settings').select('value').eq('key', CONTACTS_KEY).maybeSingle();
   if (error && !noSettingsTable(error)) fail(error);
-  const fromTable = !error && row ? [{ contacts: row.value }] : [];
-  // Older saves inside exams (and this browser's copy) are read too; the newest wins.
-  const { data: sessions, error: se } = await supabase.from('duty_sessions').select('letter_settings');
-  fail(se);
-  const contacts = latestContacts([...fromTable, ...(sessions ?? []).map((r) => r.letter_settings), localContacts()], chairName);
+  let contacts: Contacts;
+  if (!error && row) {
+    // Every save goes to this table once it exists, so it is the newest:
+    // no need to read the letter settings of every exam.
+    contacts = latestContacts([{ contacts: row.value }], chairName);
+  } else {
+    // No settings row yet: older saves inside exams (and this browser's copy); the newest wins.
+    const { data: sessions, error: se } = await supabase.from('duty_sessions').select('letter_settings');
+    fail(se);
+    contacts = latestContacts([...(sessions ?? []).map((r) => r.letter_settings), localContacts()], chairName);
+    // Found inside an exam (saved before the shared table existed): copy them
+    // to the shared table once, so deleting that exam cannot lose them.
+    if (!error && contacts.savedAt && contacts.chairperson.name.trim()) {
+      const { error: ce } = await supabase
+        .from('duty_settings')
+        .upsert({ key: CONTACTS_KEY, value: contacts as unknown as Json, updated_at: contacts.savedAt }, { onConflict: 'key' });
+      if (ce) console.warn('[duty] contacts not copied to the shared settings:', ce.message);
+    }
+  }
   if (contacts.savedAt) keepLocal(contacts);
+  contactsCache = contacts;
   return contacts;
 }
 
@@ -879,6 +907,7 @@ export async function saveContacts(sessionId: string, contacts: Omit<Contacts, '
     await writeStoredLetterSettings(sessionId, { ...current, contacts: value });
   }
   keepLocal(value);
+  contactsCache = value;
 }
 
 export async function listLetters(sessionId: string): Promise<DutyLetter[]> {
@@ -1206,16 +1235,27 @@ export async function logDutyDownload(entry: {
   if (error) console.warn('[duty] download not logged:', error.message);
 }
 
-/** The download log of one exam, newest first (chairperson). Empty until the log table exists. */
+/**
+ * The download log of one exam, newest first (chairperson). Read in pages:
+ * the API returns at most 1000 rows per request. Empty until the log table exists.
+ */
 export async function listDutyDownloads(sessionId: string): Promise<DutyDownload[]> {
-  const { data, error } = await supabase
-    .from('duty_download_logs' as never)
-    .select('*')
-    .eq('session_id', sessionId)
-    .order('downloaded_at', { ascending: false });
-  if (error) {
-    if (/duty_download_logs/.test(error.message) || error.code === 'PGRST205' || error.code === '42P01') return [];
-    fail(error);
+  const PAGE = 1000;
+  const out: DutyDownload[] = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await supabase
+      .from('duty_download_logs' as never)
+      .select('*')
+      .eq('session_id', sessionId)
+      .order('downloaded_at', { ascending: false })
+      .order('id', { ascending: true })
+      .range(from, from + PAGE - 1);
+    if (error) {
+      if (/duty_download_logs/.test(error.message) || error.code === 'PGRST205' || error.code === '42P01') return [];
+      fail(error);
+    }
+    const rows = (data ?? []) as unknown as DutyDownload[];
+    out.push(...rows);
+    if (rows.length < PAGE) return out;
   }
-  return (data ?? []) as unknown as DutyDownload[];
 }

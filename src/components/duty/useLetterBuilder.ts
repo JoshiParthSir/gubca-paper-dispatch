@@ -9,7 +9,7 @@ import {
   type Contacts,
   type LetterSettings,
 } from '@/lib/duty/letterSettings';
-import { loadContacts, previousLetterSettings, type DutySession, type SessionData } from '@/lib/duty/store';
+import { cachedContacts, loadContacts, previousLetterSettings, type DutySession, type SessionData } from '@/lib/duty/store';
 import { useLookups } from './lookups';
 import { keyCode } from '@/lib/duty/codes';
 
@@ -18,11 +18,16 @@ const todayIso = () => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 
+/** Letter settings of the previous exam, by exam: they do not change while working on this one. */
+const inheritedCache = new Map<string, unknown>();
+
 export interface LetterBuilder {
   settings: LetterSettings;
   contacts: Contacts;
   /** What must be filled in before letters can be made. */
   missing: string[];
+  /** The chairperson and coordinators have come from the database (not only from this browser). */
+  loaded: boolean;
   /** Reload the shared parts (carried-over format, chairperson and coordinators). */
   reloadShared: () => Promise<void>;
   /** A letter for one examiner with the given duties, from the current settings. */
@@ -52,17 +57,27 @@ export function useLetterBuilder(session: DutySession, data: SessionData, onErro
     today: todayIso(),
   }), [data.timetable, profile?.full_name, session.title]);
 
-  const [inherited, setInherited] = useState<unknown>(null);
-  const [contacts, setContacts] = useState<Contacts>(() => readContacts({}, profile?.full_name));
+  // The previous exam's format is only needed while this exam has none of its own.
+  const ownFormat = !!(session.letter_settings && typeof session.letter_settings === 'object'
+    && (session.letter_settings as Record<string, unknown>).template);
+  const [inherited, setInherited] = useState<unknown>(() => inheritedCache.get(session.id) ?? null);
+  // Shown at once from this tab's (or this browser's) last copy, then refreshed.
+  const [contacts, setContacts] = useState<Contacts>(() => cachedContacts(profile?.full_name) ?? readContacts({}, profile?.full_name));
+  const [loaded, setLoaded] = useState(false);
   const reloadShared = useCallback(async () => {
     try {
-      const [prev, people] = await Promise.all([previousLetterSettings(session.id), loadContacts(profile?.full_name)]);
+      const [prev, people] = await Promise.all([
+        ownFormat || inheritedCache.has(session.id) ? Promise.resolve(inheritedCache.get(session.id) ?? null) : previousLetterSettings(session.id),
+        loadContacts(profile?.full_name),
+      ]);
+      if (!ownFormat) inheritedCache.set(session.id, prev);
       setInherited(prev);
       setContacts(people);
+      setLoaded(true);
     } catch (e) {
       onError(e);
     }
-  }, [session.id, profile?.full_name, onError]);
+  }, [session.id, ownFormat, profile?.full_name, onError]);
   useEffect(() => { void reloadShared(); }, [reloadShared]);
 
   const settings = useMemo(() => readLetterSettings(session.letter_settings, auto, inherited), [session.letter_settings, auto, inherited]);
@@ -83,5 +98,5 @@ export function useLetterBuilder(session: DutySession, data: SessionData, onErro
     });
   }, [faculty, college, settings, contacts, examSubjects]);
 
-  return { settings, contacts, missing, reloadShared, build };
+  return { settings, contacts, missing, loaded, reloadShared, build };
 }

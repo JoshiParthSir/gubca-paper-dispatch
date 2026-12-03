@@ -65,6 +65,64 @@ describe('college email', () => {
     expect(m.subject).toBe('Duty letters: Practical Examination, BS (B.C.A.) Semester III, December - 2026 - LJCCA');
     expect(m.body.split('\n')[0]).toBe('Dear L.J. College of Computer Applications: 2 letters.');
     expect(m.body).toContain('2. Prof. Vikas K. Gokhale');
-    expect(m.body.endsWith('Dr. Anuradha Sharma')).toBe(true);
+    expect(m.body).toContain('Dr. Anuradha Sharma\n\nView and download the letters: https://paperdispatch.app/dashboard/my-duties');
+  });
+});
+
+describe('college email HTML', () => {
+  const letters = [
+    letter('Punam <Shah>', [
+      { date: '2026-12-07', centreCode: 'DCMBCA', centreName: '', subjectCode: 'IDC-BCA-234P', subject: 'Data Analytics Using Tableau', students: 18, batches: 1 },
+      { date: '2026-12-08', centreCode: 'PDPICA', centreName: '', subjectCode: 'IDC-BCA-234P', subject: 'Graphics', students: 0, batches: 1, cancelled: true },
+    ]),
+  ];
+  const m = buildCollegeMail({
+    subjectTemplate: '',
+    bodyTemplate: 'Dear {{collegeName}},\n\nExaminers:\n\n{{examiners}}\n\nRegards,\n{{chairperson}}',
+    college: { code: 'LJCCA', fullName: 'L.J. College & Co' },
+    letters,
+    exam: { examName: 'Practical Examination', semesterLabel: 'Semester III', examMonth: 'December - 2026' },
+    chairperson: 'Dr. A',
+    contacts: {
+      chairperson: { name: 'Dr. A', designation: 'Principal', college: 'LJCCA', phone: '98765 43210', email: 'a@x.in' },
+      coordinators: [
+        { name: 'Prof. B', designation: '', college: 'GLSBCA', phone: '91234 56789', email: '' },
+        { name: '', designation: '', college: '', phone: '', email: '' },
+      ],
+      email: 'exam@x.in',
+    },
+  });
+
+  it('shows the chairperson and the coordinators with their details', () => {
+    expect(m.html).toContain('Chairperson</div>');
+    expect(m.html).toContain('Coordinator</div>');
+    expect(m.html).toContain('href="tel:9876543210"');
+    expect(m.html.indexOf('Dr. A</div>')).toBeLessThan(m.html.indexOf('Prof. B</div>'));
+    expect(m.body).toContain('Chairperson: Dr. A, Principal, LJCCA, 98765 43210, a@x.in');
+    expect(m.body).toContain('Coordinator: Prof. B, GLSBCA, 91234 56789');
+    expect(m.body).toContain('Examination email: exam@x.in');
+  });
+
+  it('puts the examiners in a table and leaves out cancelled duties', () => {
+    expect(m.html).toContain('<th');
+    expect(m.html).toContain('DCMBCA');
+    expect(m.html).not.toContain('PDPICA');
+    expect(m.html).not.toContain('\u0000');
+    expect(m.html).not.toMatch(/1\. Prof\./);
+  });
+
+  it('escapes every value', () => {
+    expect(m.html).toContain('Punam &lt;Shah&gt;');
+    expect(m.html).toContain('L.J. College &amp; Co');
+    expect(m.html).not.toContain('<Shah>');
+  });
+
+  it('links to My Duties and shows the logo from the app', () => {
+    expect(m.html).toContain('href="https://paperdispatch.app/dashboard/my-duties"');
+    expect(m.html).toContain('src="https://paperdispatch.app/gu-logo.png"');
+  });
+
+  it('keeps the plain-text version for mail apps without HTML', () => {
+    expect(m.body).toContain('1. Prof. Punam <Shah> - 07 Dec 2026, DCMBCA');
   });
 });

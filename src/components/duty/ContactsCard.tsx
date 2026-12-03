@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Section } from './shared';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useToast } from '@/hooks/use-toast';
@@ -11,6 +11,8 @@ import { saveContacts } from '@/lib/duty/store';
 interface Props {
   sessionId: string;
   contacts: Contacts;
+  /** Contacts have come from the database (opened by itself only then, if incomplete). */
+  loaded?: boolean;
   onSaved: () => Promise<void>;
   onError: (e: unknown) => void;
 }
@@ -51,7 +53,7 @@ function PersonRow({ label, value, onChange, onDelete }: {
  * used for every exam; edit, delete or add coordinators any time. Letters
  * already made keep the names they were made with.
  */
-export function ContactsCard({ sessionId, contacts, onSaved, onError }: Props) {
+export function ContactsCard({ sessionId, contacts, loaded = true, onSaved, onError }: Props) {
   const { toast } = useToast();
   const [draft, setDraft] = useState(contacts);
   const [saving, setSaving] = useState(false);
@@ -83,15 +85,20 @@ export function ContactsCard({ sessionId, contacts, onSaved, onError }: Props) {
     }
   };
 
+  const incomplete = !contacts.chairperson.name.trim() || !contacts.coordinators.some((c) => c.name.trim());
+  const summary = incomplete
+    ? (loaded ? 'Not filled in yet: needed on every letter' : 'Loading…')
+    : `Saved for every exam · ${contacts.chairperson.name} (chairperson) · ${contacts.coordinators.map((c) => c.name).filter(Boolean).join(', ')}`;
+
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2"><Users className="h-5 w-5" /> Chairperson and coordinators</CardTitle>
-        <CardDescription>
-          Enter these once: every exam uses them, and they stay even when an exam is deleted. Edit, delete or add coordinators here any time.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-3">
+    <Section title="Chairperson and coordinators" icon={Users} summary={summary} defaultOpen={incomplete && loaded}>
+      <div className="space-y-3">
+        <p className="text-sm text-muted-foreground">
+          Printed on every letter. Saved once for <b>all exams</b>: a new exam uses them by itself, and they stay even when an exam is deleted. Change them here only when the people change.
+        </p>
+        {!loaded && incomplete ? (
+          <p className="flex items-center gap-2 py-4 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Loading the saved details…</p>
+        ) : (<>
         <PersonRow
           label="Chairperson"
           value={draft.chairperson}
@@ -121,7 +128,8 @@ export function ContactsCard({ sessionId, contacts, onSaved, onError }: Props) {
           </Button>
           {dirty && <Button variant="ghost" onClick={() => setDraft(contacts)}>Undo changes</Button>}
         </div>
-      </CardContent>
-    </Card>
+        </>)}
+      </div>
+    </Section>
   );
 }

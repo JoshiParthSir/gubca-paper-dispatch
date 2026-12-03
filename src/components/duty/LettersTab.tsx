@@ -10,8 +10,11 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/use-toast';
 import {
-  Download, Eye, FileArchive, Mail, FileSpreadsheet, FileText, Loader2, Lock, LockOpen, Pencil, Printer, RefreshCw, Send, Sparkles, Trash2, Undo2,
+  ChevronDown, Download, Eye, FileArchive, Mail, FileSpreadsheet, FileText, Loader2, Lock, LockOpen, MoreHorizontal, Pencil, Printer, RefreshCw, Send, Sparkles, Trash2, Undo2,
 } from 'lucide-react';
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import {
   dutiesMatch,
   dutyRowsByFaculty,
@@ -66,7 +69,7 @@ export function LettersTab({ sessionId, data, reload, onError, session, onSessio
   const [status, setStatus] = useState<'all' | 'draft' | 'final' | 'sent' | 'unsent' | 'check'>('all');
 
   // Settings, carried-over format, chairperson and coordinators.
-  const { settings, contacts, missing, reloadShared: loadShared, build } = useLetterBuilder(session, data, onError);
+  const { settings, contacts, missing, loaded, reloadShared: loadShared, build } = useLetterBuilder(session, data, onError);
 
   const dutyRows = useMemo(() => dutyRowsByFaculty(data), [data]);
 
@@ -298,6 +301,7 @@ export function LettersTab({ sessionId, data, reload, onError, session, onSessio
       <ContactsCard
         sessionId={sessionId}
         contacts={contacts}
+        loaded={loaded}
         onSaved={async () => { await onSessionSaved(); await loadShared(); }}
         onError={onError}
       />
@@ -307,7 +311,7 @@ export function LettersTab({ sessionId, data, reload, onError, session, onSessio
         <CardHeader>
           <CardTitle>Letters</CardTitle>
           <CardDescription>
-            Each letter is made once and then only changes when you edit it. Finalised letters are locked; un-finalise to edit. Send finalised letters to the college admins one by one or all together: they appear on the admin's My Duties page. PDFs are made on the spot and never stored.
+            Generate, check, finalise, then send. A letter never changes by itself; finalised letters are locked. Sent letters appear on the college admin's My Duties page.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -318,48 +322,74 @@ export function LettersTab({ sessionId, data, reload, onError, session, onSessio
             <Stat label="Need checking" value={mismatched.length} tone={mismatched.length ? 'warn' : undefined} />
           </div>
 
-          {missing.length > 0 && (
+          {loaded && missing.length > 0 && (
             <Alert>
               <AlertTitle>Fill these in before making letters</AlertTitle>
               <AlertDescription>{missing.join(', ')}</AlertDescription>
             </Alert>
           )}
 
-          <div className="flex flex-wrap gap-2">
-            <Button onClick={generate} disabled={!needLetter.length || missing.length > 0 || busy !== ''}>
-              {spin('generate') || <Sparkles className="mr-2 h-4 w-4" />}
-              Generate letters{needLetter.length ? ` (${needLetter.length})` : ''}
-            </Button>
+          {/* Only the steps that have something to do, in order: generate, finalise, send. */}
+          <div className="flex flex-wrap items-center gap-2">
+            {needLetter.length > 0 && (
+              <Button onClick={generate} disabled={missing.length > 0 || !loaded || busy !== ''}>
+                {spin('generate') || <Sparkles className="mr-2 h-4 w-4" />}
+                Generate letters ({needLetter.length})
+              </Button>
+            )}
             {data.letters.length > 0 && (mismatched.length > 0 || needLetter.length > 0) && (
-              <Button onClick={syncAll} disabled={busy !== ''}>
+              <Button variant={needLetter.length ? 'outline' : 'default'} onClick={syncAll} disabled={busy !== ''}>
                 {spin('sync') || <RefreshCw className="mr-2 h-4 w-4" />} Update letters to match duties ({mismatched.length + needLetter.length})
               </Button>
             )}
-            <Button variant="outline" onClick={finaliseAll} disabled={!drafts.length || busy !== ''}>
-              {spin('finalise-all') || <Lock className="mr-2 h-4 w-4" />} Finalise all drafts
-            </Button>
-            <Button variant="outline" onClick={() => setSendOpen(true)} disabled={busy !== ''}>
-              <Send className="mr-2 h-4 w-4" /> Send to college admins{sendable.length ? ` (${sendable.length})` : ''}
-            </Button>
-            <Button variant="outline" onClick={() => setEmailOpen(true)} disabled={busy !== '' || !rows.some((r) => r.finalised)}>
-              <Mail className="mr-2 h-4 w-4" /> Email to college admins
-            </Button>
-            <Button variant="outline" onClick={deleteAllDrafts} disabled={!drafts.length || busy !== ''}>
-              {spin('delete-drafts') || <Trash2 className="mr-2 h-4 w-4" />} Delete all drafts{drafts.length ? ` (${drafts.length})` : ''}
-            </Button>
-            <Button variant="outline" onClick={zip} disabled={!rows.length || busy !== ''}>
-              {spin('zip') || <FileArchive className="mr-2 h-4 w-4" />} Download all (ZIP)
-            </Button>
-            <Button variant="outline" onClick={onePdf} disabled={!rows.length || busy !== ''}>
-              {spin('one-pdf') || <Printer className="mr-2 h-4 w-4" />} All letters in one PDF
-            </Button>
-            <Button variant="outline" onClick={tablePdf} disabled={busy !== ''}>
-              {spin('table-pdf') || <FileText className="mr-2 h-4 w-4" />} Duty table PDF
-            </Button>
-            <Button variant="outline" onClick={tableXlsx} disabled={busy !== ''}>
-              {spin('table-xlsx') || <FileSpreadsheet className="mr-2 h-4 w-4" />} Duty table Excel
-            </Button>
+            {drafts.length > 0 && (
+              <Button variant={needLetter.length || mismatched.length ? 'outline' : 'default'} onClick={finaliseAll} disabled={busy !== ''}>
+                {spin('finalise-all') || <Lock className="mr-2 h-4 w-4" />} Finalise drafts ({drafts.length})
+              </Button>
+            )}
+            {sendable.length > 0 && (
+              <Button variant={needLetter.length || drafts.length ? 'outline' : 'default'} onClick={() => setSendOpen(true)} disabled={busy !== ''}>
+                <Send className="mr-2 h-4 w-4" /> Send to college admins ({sendable.length})
+              </Button>
+            )}
+            {rows.some((r) => r.finalised) && (
+              <Button variant="outline" onClick={() => setEmailOpen(true)} disabled={busy !== ''}>
+                <Mail className="mr-2 h-4 w-4" /> Email
+              </Button>
+            )}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" disabled={busy !== ''}>
+                  {busy === 'zip' || busy === 'one-pdf' || busy === 'table-pdf' || busy === 'table-xlsx'
+                    ? <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    : <Download className="mr-2 h-4 w-4" />}
+                  Download <ChevronDown className="ml-1 h-4 w-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start">
+                <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Finalised letters</DropdownMenuLabel>
+                <DropdownMenuItem disabled={!rows.length} onSelect={zip}><FileArchive className="mr-2 h-4 w-4" /> All letters (ZIP)</DropdownMenuItem>
+                <DropdownMenuItem disabled={!rows.length} onSelect={onePdf}><Printer className="mr-2 h-4 w-4" /> All letters in one PDF</DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Duty table</DropdownMenuLabel>
+                <DropdownMenuItem onSelect={tablePdf}><FileText className="mr-2 h-4 w-4" /> PDF</DropdownMenuItem>
+                <DropdownMenuItem onSelect={tableXlsx}><FileSpreadsheet className="mr-2 h-4 w-4" /> Excel</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            {drafts.length > 0 && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="icon" aria-label="More letter actions" disabled={busy !== ''}><MoreHorizontal className="h-4 w-4" /></Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={deleteAllDrafts}>
+                    <Trash2 className="mr-2 h-4 w-4" /> Delete all drafts ({drafts.length})
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
           </div>
+          {!loaded && <p className="flex items-center gap-2 text-xs text-muted-foreground"><Loader2 className="h-3 w-3 animate-spin" /> Checking the chairperson and coordinators…</p>}
 
           {mismatched.length > 0 && (
             <Alert variant="destructive">
@@ -426,37 +456,45 @@ export function LettersTab({ sessionId, data, reload, onError, session, onSessio
                             </div>
                           </TableCell>
                           <TableCell>
-                            <div className="flex flex-wrap justify-end gap-1">
+                            <div className="flex justify-end gap-1">
                               <Button variant="ghost" size="icon" aria-label="Preview" title="Preview" onClick={() => setPreview(r)}>
                                 <Eye className="h-4 w-4" />
                               </Button>
-                              <Button variant="ghost" size="icon" aria-label="Edit" title={r.finalised ? 'Un-finalise to edit' : 'Edit'} disabled={r.finalised} onClick={() => setEditing(r)}>
-                                <Pencil className="h-4 w-4" />
-                              </Button>
-                              <Button variant="outline" size="sm" className="h-9" title={r.finalised ? 'Back to draft, so the letter can be edited' : 'Lock the letter'} disabled={rowBusy} onClick={() => toggleFinal(r)}>
-                                {r.finalised ? <LockOpen className="mr-1 h-4 w-4" /> : <Lock className="mr-1 h-4 w-4" />}
-                                {r.finalised ? 'Un-finalise' : 'Finalise'}
-                              </Button>
-                              {r.finalised && (
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  aria-label={r.sent ? 'Take back' : 'Send to college admin'}
-                                  title={r.sent ? 'Take back from college admin' : r.hasAccount ? 'Send to college admin' : 'College not linked to an account'}
-                                  disabled={rowBusy || (!r.sent && !r.hasAccount)}
-                                  onClick={() => toggleSent(r)}
-                                >
-                                  {r.sent ? <Undo2 className="h-4 w-4" /> : <Send className="h-4 w-4" />}
-                                </Button>
-                              )}
                               <Button variant="ghost" size="icon" aria-label="Download PDF" title="Download PDF" disabled={rowBusy} onClick={() => downloadOne(r)}>
                                 {rowBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
                               </Button>
-                              {!r.finalised && (
-                                <Button variant="ghost" size="icon" aria-label="Delete draft" title="Delete draft" disabled={rowBusy} onClick={() => remove(r)}>
-                                  <Trash2 className="h-4 w-4" />
-                                </Button>
-                              )}
+                              <DropdownMenu>
+                                <DropdownMenuTrigger asChild>
+                                  <Button variant="ghost" size="icon" aria-label={`More for ${r.content.to.name}`} disabled={rowBusy}>
+                                    <MoreHorizontal className="h-4 w-4" />
+                                  </Button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end">
+                                  {r.finalised ? (
+                                    <DropdownMenuItem onSelect={() => toggleFinal(r)}><LockOpen className="mr-2 h-4 w-4" /> Un-finalise to edit</DropdownMenuItem>
+                                  ) : (
+                                    <>
+                                      <DropdownMenuItem onSelect={() => setEditing(r)}><Pencil className="mr-2 h-4 w-4" /> Edit</DropdownMenuItem>
+                                      <DropdownMenuItem onSelect={() => toggleFinal(r)}><Lock className="mr-2 h-4 w-4" /> Finalise</DropdownMenuItem>
+                                    </>
+                                  )}
+                                  {r.finalised && (r.sent ? (
+                                    <DropdownMenuItem onSelect={() => toggleSent(r)}><Undo2 className="mr-2 h-4 w-4" /> Take back from college admin</DropdownMenuItem>
+                                  ) : (
+                                    <DropdownMenuItem disabled={!r.hasAccount} onSelect={() => toggleSent(r)}>
+                                      <Send className="mr-2 h-4 w-4" /> {r.hasAccount ? 'Send to college admin' : 'College has no account'}
+                                    </DropdownMenuItem>
+                                  ))}
+                                  {!r.finalised && (
+                                    <>
+                                      <DropdownMenuSeparator />
+                                      <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => remove(r)}>
+                                        <Trash2 className="mr-2 h-4 w-4" /> Delete draft
+                                      </DropdownMenuItem>
+                                    </>
+                                  )}
+                                </DropdownMenuContent>
+                              </DropdownMenu>
                             </div>
                           </TableCell>
                         </TableRow>
@@ -495,6 +533,7 @@ export function LettersTab({ sessionId, data, reload, onError, session, onSessio
         colleges={data.colleges}
         exam={{ examName: settings.examName, semesterLabel: settings.semesterLabel, examMonth: settings.examMonth }}
         chairperson={contacts.chairperson.name}
+        contacts={contacts}
         onDone={reload}
       />
       <SendLettersDialog

@@ -12,6 +12,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { supabase } from '@/integrations/supabase/client';
 import { CheckCircle2, Loader2, Mail, XCircle } from 'lucide-react';
 import { letterFileNames, type LetterContent } from '@/lib/duty/letter';
+import type { Contacts } from '@/lib/duty/letterSettings';
 import {
   blobToBase64, buildCollegeMail, getMailSettings, getRecipients, sendCollegeMail, type MailSettings, type Recipients,
 } from '@/lib/duty/mail';
@@ -31,13 +32,15 @@ interface Props {
   colleges: readonly { id: string; code: string; full_name: string | null; raw_name: string }[];
   exam: { examName: string; semesterLabel: string; examMonth: string };
   chairperson: string;
+  /** Chairperson and coordinators, shown at the end of each email. */
+  contacts?: Pick<Contacts, 'chairperson' | 'coordinators' | 'email'>;
   /** After sending: reload (letters are now marked sent). */
   onDone: () => Promise<void>;
 }
 
 type Status = { state: 'sending' | 'sent' | 'failed'; message?: string };
 
-export function EmailLettersDialog({ open, onClose, sessionId, letters, colleges, exam, chairperson, onDone }: Props) {
+export function EmailLettersDialog({ open, onClose, sessionId, letters, colleges, exam, chairperson, contacts, onDone }: Props) {
   const [settings, setSettings] = useState<MailSettings | null>(null);
   const [recipients, setRecipients] = useState<Record<string, Recipients>>({});
   const [lastSent, setLastSent] = useState<Record<string, string>>({});
@@ -94,7 +97,8 @@ export function EmailLettersDialog({ open, onClose, sessionId, letters, colleges
   const sendable = groups.filter((g) => recipients[g.id]?.emails.length);
   const chosen = sendable.filter((g) => picked.has(g.id));
   const preview = chosen[0] ?? sendable[0];
-  const mailFor = (g: (typeof groups)[number]) =>
+  /** `appUrl` only for the preview: this site's own logo, which its security rules allow. */
+  const mailFor = (g: (typeof groups)[number], appUrl?: string) =>
     buildCollegeMail({
       subjectTemplate: settings?.subject_template ?? '',
       bodyTemplate: settings?.body_template ?? '',
@@ -102,6 +106,8 @@ export function EmailLettersDialog({ open, onClose, sessionId, letters, colleges
       letters: g.letters.map((l) => l.content),
       exam,
       chairperson,
+      contacts,
+      appUrl,
     });
 
   const send = async () => {
@@ -117,8 +123,8 @@ export function EmailLettersDialog({ open, onClose, sessionId, letters, colleges
         for (let i = 0; i < g.letters.length; i++) {
           attachments.push({ filename: names[i], content: await blobToBase64(await renderLetterPdf(g.letters[i].content)) });
         }
-        const { subject, body } = mailFor(g);
-        const r = await sendCollegeMail({ sessionId, collegeDataId: g.id, letterIds: g.letters.map((l) => l.id), attachments, subject, body });
+        const { subject, body, html } = mailFor(g);
+        const r = await sendCollegeMail({ sessionId, collegeDataId: g.id, letterIds: g.letters.map((l) => l.id), attachments, subject, body, html });
         setStatus((s) => ({ ...s, [g.id]: { state: 'sent', message: `to ${r.to.join(', ')}` } }));
         setLastSent((m) => ({ ...m, [g.id]: new Date().toISOString() }));
       } catch (e) {
@@ -216,7 +222,13 @@ export function EmailLettersDialog({ open, onClose, sessionId, letters, colleges
               <details className="rounded-md border p-3 text-sm">
                 <summary className="cursor-pointer font-medium">Preview the email for {preview.code}</summary>
                 <p className="mt-2 font-medium [overflow-wrap:anywhere]">{mailFor(preview).subject}</p>
-                <pre className="mt-2 whitespace-pre-wrap font-sans text-sm [overflow-wrap:anywhere]">{mailFor(preview).body}</pre>
+                {/* Shown as the college admin will see it; scripts cannot run in it. */}
+                <iframe
+                  title={`Email preview for ${preview.code}`}
+                  srcDoc={mailFor(preview, window.location.origin).html}
+                  sandbox=""
+                  className="mt-2 h-[460px] w-full rounded-md border bg-white"
+                />
                 <p className="mt-2 text-xs text-muted-foreground">Attached: {letterFileNames(preview.letters.map((l) => l.content)).join(', ')}. Change the template in Settings.</p>
               </details>
             )}

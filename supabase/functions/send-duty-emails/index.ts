@@ -219,11 +219,16 @@ Deno.serve(handler(async (req) => {
     if (!emails.length) throw new HttpError(400, `${college.code} has no college admin account email and no email in the form.`)
     const subject = clip(body.subject, 300) || `Duty letters - ${college.code}`
     const text = clip(body.body, 8000)
+    // The designed version made in the browser (only the chairperson can send);
+    // without it, the plain text in simple HTML.
+    const html = typeof body.html === 'string' && body.html.length <= 200000 && !/<script|\son\w+\s*=|javascript:/i.test(body.html)
+      ? body.html
+      : toHtml(text)
 
     const log = { session_id: sessionId, college_data_id: college.id, college_code: college.code, recipients: emails, letter_ids: letterIds, subject, sent_by: user.id }
     const { t, from } = await transport(admin)
     try {
-      await t.sendMail({ from, to: emails.join(', '), subject, text, html: toHtml(text), attachments: files })
+      await t.sendMail({ from, to: emails.join(', '), subject, text, html, attachments: files })
     } catch (e) {
       const message = mailError(e)
       await admin.from('duty_email_log').insert({ ...log, status: 'failed', error: message })

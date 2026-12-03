@@ -4,6 +4,24 @@
 
 import { callEdgeFunction } from '@/lib/edge';
 import { fillPlaceholders, rowCentre, type LetterContent } from './letter';
+import { EXAMINERS_MARK, mailHtml, myDutiesUrl } from './mailHtml';
+import type { Contacts, PersonDetails } from './letterSettings';
+
+/** "Dr. A Sharma, Principal, LJCCA, 98765 43210, a@x.in" for the plain text. */
+const personLine = (p: PersonDetails) => [p.name, p.designation, p.college, p.phone, p.email].map((x) => x.trim()).filter(Boolean).join(', ');
+
+function contactsText(c: Pick<Contacts, 'chairperson' | 'coordinators' | 'email'>): string {
+  const lines: string[] = [];
+  if (c.chairperson.name.trim()) lines.push(`Chairperson: ${personLine(c.chairperson)}`);
+  for (const co of c.coordinators.filter((x) => x.name.trim())) lines.push(`Coordinator: ${personLine(co)}`);
+  if (c.email.trim()) lines.push(`Examination email: ${c.email.trim()}`);
+  return lines.length ? `\n\nFor any query, please contact:\n${lines.join('\n')}` : '';
+}
+
+/** The app's address in emails (button, link and logo), whichever address the app was opened from. */
+export const LIVE_APP_URL = 'https://paperdispatch.app';
+
+export const appUrl = (): string => LIVE_APP_URL;
 
 const FN = 'send-duty-emails';
 
@@ -62,10 +80,14 @@ export interface CollegeMailInput {
   letters: readonly LetterContent[];
   exam: { examName: string; semesterLabel: string; examMonth: string };
   chairperson: string;
+  /** The app's address for the button and logo; this site by default. */
+  appUrl?: string;
+  /** Chairperson and coordinators, shown at the end of the email. */
+  contacts?: Pick<Contacts, 'chairperson' | 'coordinators' | 'email'>;
 }
 
-/** Subject and text of one college's email, from the templates. */
-export function buildCollegeMail(input: CollegeMailInput): { subject: string; body: string } {
+/** Subject, plain text and designed HTML of one college's email, from the templates. */
+export function buildCollegeMail(input: CollegeMailInput): { subject: string; body: string; html: string } {
   const values: Record<string, string> = {
     college: input.college.code,
     collegeName: input.college.fullName || input.college.code,
@@ -76,9 +98,14 @@ export function buildCollegeMail(input: CollegeMailInput): { subject: string; bo
     examiners: examinerLines(input.letters),
     chairperson: input.chairperson,
   };
+  const template = input.bodyTemplate.trim() || DEFAULT_MAIL_BODY;
+  const app = input.appUrl ?? appUrl();
+  const body = fillPlaceholders(template, values);
   return {
     subject: fillPlaceholders(input.subjectTemplate.trim() || DEFAULT_MAIL_SUBJECT, values).replace(/\s+/g, ' ').trim(),
-    body: fillPlaceholders(input.bodyTemplate.trim() || DEFAULT_MAIL_BODY, values),
+    // The plain text gets the link too, for mail apps that show no design.
+    body: `${body}\n\nView and download the letters: ${myDutiesUrl(app)}${input.contacts ? contactsText(input.contacts) : ''}`,
+    html: mailHtml(fillPlaceholders(template, { ...values, examiners: EXAMINERS_MARK }), { ...input, appUrl: app }),
   };
 }
 
@@ -113,6 +140,8 @@ export const sendCollegeMail = (p: {
   attachments: { filename: string; content: string }[];
   subject: string;
   body: string;
+  /** The designed version; the server falls back to the plain text without it. */
+  html?: string;
 }) =>
   callEdgeFunction<{ ok: boolean; to: string[] }>(FN, {
     action: 'send',
@@ -122,4 +151,5 @@ export const sendCollegeMail = (p: {
     attachments: p.attachments,
     subject: p.subject,
     body: p.body,
+    html: p.html,
   });
