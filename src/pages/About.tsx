@@ -80,6 +80,10 @@ export default function About() {
               faculty and the practical timetable, allocates examiners automatically, and sends duty letters in the
               university format straight to each college admin. Cancellations and letter downloads stay on record.
             </p>
+            <p>
+              Version 2.2 adds panel-wise examinations for projects and SDP, where each panel gets two examiners,
+              and emails the duty letters to each college from the chairperson’s own account.
+            </p>
             <h3>Who uses it</h3>
             </div>
             <div className="mt-3 grid gap-3 sm:grid-cols-2">

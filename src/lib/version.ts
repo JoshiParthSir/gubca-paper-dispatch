@@ -1,6 +1,6 @@
 export const APP_NAME = 'Paper Dispatch';
-export const APP_VERSION = '2.1';
-export const APP_RELEASE_DATE = '13 November 2026';
+export const APP_VERSION = '2.2';
+export const APP_RELEASE_DATE = '3 December 2026';
 export const DEVELOPER = 'Parth D. Joshi';
 
 /** Date shown on the legal pages. Update whenever their content changes. */
@@ -14,6 +14,23 @@ export interface Release {
 }
 
 export const RELEASES: Release[] = [
+  {
+    version: '2.2',
+    date: 'December 2026',
+    title: 'Panel-wise exams, a simpler duty page and designed emails',
+    changes: [
+      'Panel-wise practicals for projects and SDP: two examiners per panel with a senior as Examiner 1, no PCs needed, own college allowed; letters show Date, College and Panel',
+      'Duty Allocation in five clear steps with progress, a "Next" prompt that says what to do, and your place remembered',
+      'Elective subjects that share a code are handled separately, from import to letters',
+      'Upload a hand-made allocation from Excel as a preview before saving, panels included',
+      'Add faculty, rename them and add or remove their subjects in the Faculty step',
+      'Email finalised duty letters to college admins from the chairperson\'s own mail account, in a designed email with the university logo, examiner table, link to My Duties and contact details',
+      'Chairperson and coordinators entered once for every exam and shown instantly',
+      'Letter downloads by college: see at a glance which colleges have not downloaded yet',
+      'Delete any letter, including finalised and sent ones, one at a time or all together',
+      'Faster Letters step, and a fix for being signed out unexpectedly while working',
+    ],
+  },
   {
     version: '2.1',
     date: 'November 2026',
