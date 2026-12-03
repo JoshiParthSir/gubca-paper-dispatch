@@ -17,6 +17,8 @@ export interface DutyTableRow {
   /** Elective ("" for an ordinary subject). */
   subjectVariant: string;
   subject: string;
+  /** Panel number of a panel-wise practical; 0 otherwise. */
+  panel: number;
   students: number;
   batches: number;
   examiners: DutyTableExaminer[];
@@ -36,10 +38,11 @@ export function dutyTableRows(src: DutyTableSource): DutyTableRow[] {
   const college = new Map(src.colleges.map((c) => [c.id, c]));
   const faculty = new Map(src.faculty.map((f) => [f.id, f]));
   const rows = new Map<string, DutyTableRow>();
-  const keyOf = (date: string, centre: string, code: string, variant?: string | null) => `${date}|${centre}|${code}|${variant ?? ''}`;
+  const keyOf = (date: string, centre: string, code: string, variant?: string | null, panel?: number | null) =>
+    `${date}|${centre}|${code}|${variant ?? ''}${panel ? `|P${panel}` : ''}`;
 
   for (const t of src.timetable) {
-    const k = keyOf(t.exam_date, t.centre_id, t.subject_code, t.subject_variant);
+    const k = keyOf(t.exam_date, t.centre_id, t.subject_code, t.subject_variant, t.panel);
     const c = college.get(t.centre_id);
     const r = rows.get(k) ?? {
       date: t.exam_date,
@@ -48,6 +51,7 @@ export function dutyTableRows(src: DutyTableSource): DutyTableRow[] {
       subjectCode: t.subject_code,
       subjectVariant: t.subject_variant ?? '',
       subject: subjectNameOf(src.subjects, t.subject_code, t.subject_variant),
+      panel: t.panel ?? 0,
       students: 0,
       batches: 0,
       examiners: [],
@@ -60,7 +64,7 @@ export function dutyTableRows(src: DutyTableSource): DutyTableRow[] {
 
   for (const a of src.assignments) {
     if (a.status !== 'active') continue;
-    const k = keyOf(a.exam_date, a.centre_id, a.subject_code, a.subject_variant);
+    const k = keyOf(a.exam_date, a.centre_id, a.subject_code, a.subject_variant, a.panel);
     let r = rows.get(k);
     if (!r) {
       // A duty without a timetable row (should not happen, but never hide it).
@@ -72,6 +76,7 @@ export function dutyTableRows(src: DutyTableSource): DutyTableRow[] {
         subjectCode: a.subject_code,
         subjectVariant: a.subject_variant ?? '',
         subject: subjectNameOf(src.subjects, a.subject_code, a.subject_variant),
+        panel: a.panel ?? 0,
         students: 0,
         batches: 0,
         examiners: [],
@@ -92,7 +97,7 @@ export function dutyTableRows(src: DutyTableSource): DutyTableRow[] {
   }
   const out = [...rows.values()].sort(
     (a, b) => a.date.localeCompare(b.date) || a.centreCode.localeCompare(b.centreCode) || a.subjectCode.localeCompare(b.subjectCode)
-      || a.subjectVariant.localeCompare(b.subjectVariant),
+      || a.subjectVariant.localeCompare(b.subjectVariant) || a.panel - b.panel,
   );
   addSameDayRemarks(out);
   return out;
@@ -105,6 +110,7 @@ export function dutyTableRows(src: DutyTableSource): DutyTableRow[] {
 export function addSameDayRemarks(rows: DutyTableRow[]) {
   const groups = new Map<string, DutyTableRow[]>();
   for (const r of rows) {
+    if (r.panel) continue; // one panel a day: nothing to remark
     const k = `${r.date}|${r.centreCode}`;
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k)!.push(r);

@@ -155,7 +155,7 @@ function SessionDuties({ session, data, myCollegeId, onError }: { session: DutyS
                     <TableRow key={facultyId}>
                       <TableCell className="font-medium">{content.to.title} {content.to.name}</TableCell>
                       <TableCell className="text-sm">
-                        {content.duties.map((d) => `${fmtDate(d.date)} · ${d.cancelled ? 'Cancelled' : d.centreCode} · ${d.subject}`).join('; ')}
+                        {content.duties.map((d) => `${fmtDate(d.date)} · ${d.cancelled ? 'Cancelled' : d.centreCode} · ${d.subject}${d.panel ? ` · Panel ${d.panel}` : ''}`).join('; ')}
                       </TableCell>
                       <TableCell className="text-right">
                         <Button variant="ghost" size="sm" onClick={() => one(facultyId)} disabled={busy !== ''}>
@@ -194,7 +194,7 @@ function SessionDuties({ session, data, myCollegeId, onError }: { session: DutyS
                       <TableCell className="font-medium">{name(a.faculty_id)}</TableCell>
                       <TableCell className="whitespace-nowrap">{fmtDate(a.exam_date)}</TableCell>
                       <TableCell>{college.get(a.centre_id)?.code}</TableCell>
-                      <TableCell>{subjectOf(a.subject_code, a.subject_variant)}</TableCell>
+                      <TableCell>{subjectOf(a.subject_code, a.subject_variant)}{a.panel ? ` · Panel ${a.panel}` : ''}</TableCell>
                       <TableCell className="text-right">
                         {letterOf.has(a.faculty_id) ? (
                           <Button variant="ghost" size="sm" onClick={() => one(a.faculty_id)} disabled={busy !== ''}>
@@ -236,7 +236,7 @@ function SessionDuties({ session, data, myCollegeId, onError }: { session: DutyS
                     return (
                       <TableRow key={a.id}>
                         <TableCell className="whitespace-nowrap">{fmtDate(a.exam_date)}</TableCell>
-                        <TableCell>{subjectOf(a.subject_code, a.subject_variant)}</TableCell>
+                        <TableCell>{subjectOf(a.subject_code, a.subject_variant)}{a.panel ? ` · Panel ${a.panel}` : ''}</TableCell>
                         <TableCell className="font-medium">{name(a.faculty_id)}</TableCell>
                         <TableCell>{f ? college.get(f.college_data_id)?.code : '–'}</TableCell>
                       </TableRow>

@@ -26,7 +26,7 @@ import {
 } from '@/lib/duty/letter';
 import { dutyTableRows } from '@/lib/duty/dutyTable';
 import {
-  createLetters, deleteDraftLetters, deleteLetter, describeLetterSync, setFinalised, setSent, syncLetters, updateLetterContent,
+  createLetters, deleteDraftLetters, deleteLetter, deleteLetters, describeLetterSync, setFinalised, setSent, syncLetters, updateLetterContent,
   type NewLetterState,
   type DutyFaculty, type DutyLetter, type DutySession,
 } from '@/lib/duty/store';
@@ -40,7 +40,7 @@ import { EmailLettersDialog } from './EmailLettersDialog';
 import { Stat } from './shared';
 import { useLookups, type TabProps } from './lookups';
 
-type Busy = '' | 'generate' | 'sync' | 'finalise-all' | 'delete-drafts' | 'zip' | 'one-pdf' | 'table-pdf' | 'table-xlsx' | `row:${string}`;
+type Busy = '' | 'generate' | 'sync' | 'finalise-all' | 'delete-drafts' | 'delete-all' | 'zip' | 'one-pdf' | 'table-pdf' | 'table-xlsx' | `row:${string}`;
 
 interface Row {
   letter: DutyLetter;
@@ -233,6 +233,38 @@ export function LettersTab({ sessionId, data, reload, onError, session, onSessio
     await reload();
   });
 
+  /** Delete one letter, finalised or sent too. */
+  const removeAny = (r: Row) => run(`row:${r.letter.id}`, async () => {
+    const lines = [
+      `Delete the letter ${r.content.refNo ? `${r.content.refNo} ` : ''}for ${`${r.content.to.title} ${r.content.to.name}`.trim()}?`,
+      r.sent ? `It was sent: the ${r.collegeCode} college admin will no longer see it.` : '',
+      r.activeDuties ? '"Generate letters" will make a new one, with a new number.' : 'They have no duty left.',
+      'This cannot be undone.',
+    ];
+    if (!confirm(lines.filter(Boolean).join('\n\n'))) return;
+    await deleteLetters([r.letter.id]);
+    toast({ title: 'Letter deleted' });
+    await reload();
+  });
+
+  /** Delete every letter of the exam (asks to type DELETE). */
+  const deleteAll = () => run('delete-all', async () => {
+    if (!rows.length) return;
+    const sentCount = rows.filter((r) => r.sent).length;
+    const typed = prompt(
+      `Delete ALL ${rows.length} letter(s) of this exam, finalised${sentCount ? ` and ${sentCount} sent` : ''} ones included?`
+      + `${sentCount ? ' Sent letters disappear from the college admins\' My Duties page.' : ''}`
+      + ' Duties stay; "Generate letters" can make new ones (with new numbers).\n\nType DELETE to confirm.',
+    );
+    if (typed?.trim().toUpperCase() !== 'DELETE') {
+      if (typed !== null) toast({ title: 'Nothing deleted', description: 'Type DELETE to confirm.' });
+      return;
+    }
+    const n = await deleteLetters(rows.map((r) => r.letter.id));
+    toast({ title: `${n} letter(s) deleted` });
+    await reload();
+  });
+
   const saveEdit = async (c: LetterContent) => {
     if (!editing) return;
     try {
@@ -376,14 +408,20 @@ export function LettersTab({ sessionId, data, reload, onError, session, onSessio
                 <DropdownMenuItem onSelect={tableXlsx}><FileSpreadsheet className="mr-2 h-4 w-4" /> Excel</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-            {drafts.length > 0 && (
+            {rows.length > 0 && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon" aria-label="More letter actions" disabled={busy !== ''}><MoreHorizontal className="h-4 w-4" /></Button>
+                  <Button variant="outline" disabled={busy !== ''}>
+                    {busy === 'delete-drafts' || busy === 'delete-all' ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <MoreHorizontal className="mr-2 h-4 w-4" />}
+                    More
+                  </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={deleteAllDrafts}>
-                    <Trash2 className="mr-2 h-4 w-4" /> Delete all drafts ({drafts.length})
+                  <DropdownMenuItem disabled={!drafts.length} className="text-destructive focus:text-destructive" onSelect={deleteAllDrafts}>
+                    <Trash2 className="mr-2 h-4 w-4" /> Delete all drafts{drafts.length ? ` (${drafts.length})` : ''}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={deleteAll}>
+                    <Trash2 className="mr-2 h-4 w-4" /> Delete all letters ({rows.length})…
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -445,7 +483,7 @@ export function LettersTab({ sessionId, data, reload, onError, session, onSessio
                           </TableCell>
                           <TableCell className="hidden whitespace-nowrap text-sm lg:table-cell">{r.content.refNo}</TableCell>
                           <TableCell className="hidden text-sm md:table-cell">
-                            {r.content.duties.map((d) => `${d.date.slice(8, 10)}/${d.date.slice(5, 7)} ${d.cancelled ? 'Cancelled' : d.centreCode}`).join(', ')}
+                            {r.content.duties.map((d) => `${d.date.slice(8, 10)}/${d.date.slice(5, 7)} ${d.cancelled ? 'Cancelled' : d.centreCode}${d.panel ? ` P${d.panel}` : ''}`).join(', ')}
                           </TableCell>
                           <TableCell>
                             <div className="flex flex-wrap gap-1">
@@ -485,14 +523,10 @@ export function LettersTab({ sessionId, data, reload, onError, session, onSessio
                                       <Send className="mr-2 h-4 w-4" /> {r.hasAccount ? 'Send to college admin' : 'College has no account'}
                                     </DropdownMenuItem>
                                   ))}
-                                  {!r.finalised && (
-                                    <>
-                                      <DropdownMenuSeparator />
-                                      <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => remove(r)}>
-                                        <Trash2 className="mr-2 h-4 w-4" /> Delete draft
-                                      </DropdownMenuItem>
-                                    </>
-                                  )}
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => (r.finalised ? removeAny(r) : remove(r))}>
+                                    <Trash2 className="mr-2 h-4 w-4" /> {r.finalised ? 'Delete letter…' : 'Delete draft'}
+                                  </DropdownMenuItem>
                                 </DropdownMenuContent>
                               </DropdownMenu>
                             </div>

@@ -12,12 +12,15 @@ import { normaliseCode, normaliseHeader, subjectKey, variantKey } from './codes'
 import { matchElective } from './electives';
 import { collegeKey, cleanCollegeCode, parseNameCell, personKey } from './names';
 import { parseExamDate } from './timetableImport';
+import { panelInBatch } from './allocate';
 
 export interface ManualSlot {
   date: string;
   centreId: string;
   subjectCode: string;
   variant: string;
+  /** Panel number of a panel-wise practical; missing otherwise. */
+  panel?: number;
 }
 
 export interface ManualContext {
@@ -107,6 +110,8 @@ export function parseManualAllocation(sheets: readonly { name: string; rows: unk
   const iCentreCollege = col('centre college', 'center college');
   const iCode = col('subject code', 'code');
   const iSubject = col('subject', 'subject name');
+  // Panel-wise practicals: "Panel 1 - Morning: 1-18" in a Batches column, or a Panel column.
+  const iPanel = col('panel', 'batches', 'batch');
   const examinerCols: { name: number; level: number; college: number; n: number }[] = [];
   for (let n = 1; n <= 12; n++) {
     const name = col(`examiner ${n}`);
@@ -150,7 +155,18 @@ export function parseManualAllocation(sheets: readonly { name: string; rows: unk
     if (!centres.length) return void out.problems.push(`${line}: centre "${centreText}" is not a college of this exam, row skipped.`);
 
     // The timetable duty for this row; the Subject column picks the elective.
-    const candidates = ctx.slots.filter((s) => s.date === date && centres.includes(s.centreId) && (!code || s.subjectCode === code));
+    let candidates = ctx.slots.filter((s) => s.date === date && centres.includes(s.centreId) && (!code || s.subjectCode === code));
+    if (candidates.some((s) => s.panel)) {
+      const panelText = normaliseHeader(cell(iPanel));
+      const panel = panelInBatch(panelText) ?? (Number(panelText.match(/^\d+$/)?.[0]) || null);
+      if (!panel) {
+        return void out.problems.push(`${line}: ${date} · ${centreText} · ${code || subjectText} is panel-wise; write the panel in a Panel or Batches column (e.g. "Panel 2"), row skipped.`);
+      }
+      candidates = candidates.filter((s) => s.panel === panel);
+      if (!candidates.length) {
+        return void out.problems.push(`${line}: ${date} · ${centreText} · ${code || subjectText}: panel ${panel} is not in the saved timetable, row skipped.`);
+      }
+    }
     let slot: ManualSlot | undefined;
     if (candidates.length === 1) {
       slot = candidates[0];
@@ -225,7 +241,7 @@ export function parseManualAllocation(sheets: readonly { name: string; rows: unk
         );
         continue;
       }
-      if (out.duties.some((d) => d.facultyId === chosen.id && d.date === slot!.date && d.centreId === slot!.centreId && d.subjectCode === slot!.subjectCode && d.variant === slot!.variant)) {
+      if (out.duties.some((d) => d.facultyId === chosen.id && d.date === slot!.date && d.centreId === slot!.centreId && d.subjectCode === slot!.subjectCode && d.variant === slot!.variant && (d.panel ?? 0) === (slot!.panel ?? 0))) {
         out.problems.push(`${line}: "${raw}" is listed twice on the same duty, kept once.`);
         continue;
       }

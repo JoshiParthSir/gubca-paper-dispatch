@@ -66,7 +66,7 @@ export function examinerLines(letters: readonly LetterContent[]): string {
     .map((l, i) => {
       const duties = l.duties
         .filter((d) => !d.cancelled)
-        .map((d) => `${fmt(d.date)}, ${rowCentre(d)} (${d.subject || d.subjectCode})`)
+        .map((d) => `${fmt(d.date)}, ${rowCentre(d)}${d.panel ? ` Panel ${d.panel}` : ''} (${d.subject || d.subjectCode})`)
         .join('; ');
       return `${i + 1}. ${`${l.to.title} ${l.to.name}`.trim()}${duties ? ` - ${duties}` : ''}`;
     })

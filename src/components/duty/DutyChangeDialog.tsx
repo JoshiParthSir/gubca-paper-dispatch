@@ -28,6 +28,8 @@ export interface SeatTarget {
   variant?: string;
   /** Batch labels of the duty, so one examiner can take two electives' batches at one centre. */
   batches?: readonly string[];
+  /** Panel number of a panel-wise practical; missing otherwise. */
+  panel?: number;
   seatRole: 'senior' | 'junior';
   assignment: DutyAssignment | null;
 }
@@ -73,17 +75,20 @@ export function DutyChangeDialog({ sessionId, target, data, rules, published, on
     // Batch labels of every slot, so the same centre on the same day is
     // allowed when the batches differ (Tableau B1, Graphics B2).
     const batchesOf = new Map<string, string[]>();
+    const keyOf = (date: string, centre: string, code: string, variant?: string | null, panel?: number | null) =>
+      `${date}|${centre}|${code}|${variant ?? ''}${panel ? `|P${panel}` : ''}`;
     for (const t of data.timetable) {
-      const k = `${t.exam_date}|${t.centre_id}|${t.subject_code}|${t.subject_variant ?? ''}`;
-      const label = batchLabel(t.batch);
+      const k = keyOf(t.exam_date, t.centre_id, t.subject_code, t.subject_variant, t.panel);
       if (!batchesOf.has(k)) batchesOf.set(k, []);
+      // A panel has no batch labels: it runs alongside every other duty there that day.
+      const label = t.panel ? '' : batchLabel(t.batch);
       if (label && !batchesOf.get(k)!.includes(label)) batchesOf.get(k)!.push(label);
     }
     const others = active.map((a) => ({
       date: a.exam_date,
       facultyId: a.faculty_id,
       centreId: a.centre_id,
-      batches: batchesOf.get(`${a.exam_date}|${a.centre_id}|${a.subject_code}|${a.subject_variant ?? ''}`) ?? [],
+      batches: batchesOf.get(keyOf(a.exam_date, a.centre_id, a.subject_code, a.subject_variant, a.panel)) ?? [],
     }));
     const targetKey = slotSubject(target);
     const blocked = new Map<string, Set<string>>();
@@ -102,7 +107,7 @@ export function DutyChangeDialog({ sessionId, target, data, rules, published, on
       .filter((f) => f.id !== target.assignment?.faculty_id)
       .map((f) => {
         const problems = checkDuty(
-          { date: target.date, centreId: target.centreId, facultyId: f.id, batches: target.batches ?? [] },
+          { date: target.date, centreId: target.centreId, facultyId: f.id, batches: target.panel ? [] : target.batches ?? [], panel: target.panel },
           { id: f.id, collegeId: f.college_data_id, isSenior: f.is_senior, isVisiting: f.is_visiting, isAvailable: f.is_available, subjectCodes: f.subject_codes },
           others,
           rules,
@@ -167,7 +172,7 @@ export function DutyChangeDialog({ sessionId, target, data, rules, published, on
     setSaving(true);
     try {
       if (!target.assignment) {
-        await addDuty(sessionId, { date: target.date, centreId: target.centreId, subjectCode: target.subjectCode, variant: target.variant ?? '', facultyId: pick, seatRole: target.seatRole });
+        await addDuty(sessionId, { date: target.date, centreId: target.centreId, subjectCode: target.subjectCode, variant: target.variant ?? '', panel: target.panel, facultyId: pick, seatRole: target.seatRole });
         await followLetters('Seat filled');
       } else if (mode === 'cancel') {
         await cancelDuty(target.assignment.id, removeOnly ? null : pick, reason.trim());
@@ -199,7 +204,7 @@ export function DutyChangeDialog({ sessionId, target, data, rules, published, on
         <DialogHeader>
           <DialogTitle>{target.assignment ? 'Change examiner' : 'Fill empty seat'}</DialogTitle>
           <DialogDescription>
-            {fmtDate(target.date)} · {centre?.code} · {subjectName(subject, target.subjectCode, target.variant)} · {target.seatRole === 'senior' ? 'Senior seat' : 'Junior seat'}
+            {fmtDate(target.date)} · {centre?.code} · {subjectName(subject, target.subjectCode, target.variant)}{target.panel ? ` · Panel ${target.panel}` : ''} · {target.panel ? (target.seatRole === 'senior' ? 'Examiner 1 (senior)' : 'Examiner 2') : target.seatRole === 'senior' ? 'Senior seat' : 'Junior seat'}
             {current && <> · now: <b>{current.title} {current.name}</b></>}
           </DialogDescription>
         </DialogHeader>

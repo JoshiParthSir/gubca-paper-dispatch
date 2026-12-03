@@ -241,6 +241,7 @@ export type Database = {
           exam_date: string
           faculty_id: string
           id: string
+          panel: number
           replaced_by: string | null
           seat_role: string
           session_id: string
@@ -258,6 +259,7 @@ export type Database = {
           exam_date: string
           faculty_id: string
           id?: string
+          panel?: number
           replaced_by?: string | null
           seat_role: string
           session_id: string
@@ -275,6 +277,7 @@ export type Database = {
           exam_date?: string
           faculty_id?: string
           id?: string
+          panel?: number
           replaced_by?: string | null
           seat_role?: string
           session_id?: string
@@ -627,6 +630,7 @@ export type Database = {
           centre_id: string
           exam_date: string
           id: string
+          panel: number
           seat_from: string | null
           seat_to: string | null
           session_id: string
@@ -639,6 +643,7 @@ export type Database = {
           centre_id: string
           exam_date: string
           id?: string
+          panel?: number
           seat_from?: string | null
           seat_to?: string | null
           session_id: string
@@ -651,6 +656,7 @@ export type Database = {
           centre_id?: string
           exam_date?: string
           id?: string
+          panel?: number
           seat_from?: string | null
           seat_to?: string | null
           session_id?: string

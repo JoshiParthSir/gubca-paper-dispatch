@@ -20,6 +20,8 @@ export interface TimetableRow {
    */
   subjectVariant: string;
   batch: string | null;
+  /** Panel number when the practical is panel-wise (set on save); 0 or missing otherwise. */
+  panel?: number;
   seatFrom: string | null;
   seatTo: string | null;
   students: number | null;

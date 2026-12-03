@@ -58,7 +58,7 @@ function examinerTable(letters: readonly LetterContent[]): string {
         + `${td(j ? '' : `<b>${name}</b>`, b)}`
         + `${td(esc(fmtLong(d.date)), `${b}white-space:nowrap`)}`
         + `${td(`<b style="color:${C.navy}">${esc(rowCentre(d))}</b>`, b)}`
-        + `${td(esc(d.subject || d.subjectCode), b)}</tr>`;
+        + `${td(esc(d.subject || d.subjectCode) + (d.panel ? ` <span style="color:${C.muted}">· Panel ${d.panel}</span>` : ''), b)}</tr>`;
     });
   });
   return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate;border:1px solid ${C.line};border-radius:8px;margin:4px 0 20px">`

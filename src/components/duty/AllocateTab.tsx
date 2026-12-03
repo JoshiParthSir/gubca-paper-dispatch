@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useToast } from '@/hooks/use-toast';
 import { FileSpreadsheet, Loader2, Pencil, Play, Plus, Save, Shuffle } from 'lucide-react';
-import { allocate, buildSlots, checkDuty, personIndex, seatsFor, slotKey, slotSubject, type AllocationResult, type Duty, type UnfilledSeat } from '@/lib/duty/allocate';
+import { allocate, buildSlots, checkDuty, personIndex, seatsForSlot, slotKey, slotSubject, type AllocationResult, type Duty, type UnfilledSeat } from '@/lib/duty/allocate';
 import { NEW_FACULTY, parseManualAllocation, type ManualImport, type PendingFaculty } from '@/lib/duty/manualImport';
 import { parseNameCell } from '@/lib/duty/names';
 import { readWorkbookRows } from '@/lib/duty/readSheet';
@@ -37,6 +37,10 @@ function pendingAsFaculty(p: PendingFaculty, sessionId: string): DutyFaculty {
     email: null,
   };
 }
+
+/** "Senior seat" / "Junior seat"; on a panel "Examiner 1" (the senior) and "Examiner 2". */
+const seatName = (role: string, panel?: number) =>
+  panel ? (role === 'senior' ? 'Examiner 1' : 'Examiner 2') : role === 'senior' ? 'Senior seat' : 'Junior seat';
 
 export function AllocateTab({ sessionId, data, reload, onError, rules, published, session, onRulesChanged }: TabProps & {
   rules: SessionRules;
@@ -75,25 +79,26 @@ export function AllocateTab({ sessionId, data, reload, onError, rules, published
   const slots = useMemo(
     () => buildSlots(data.timetable.map((t) => ({
       date: t.exam_date, centreId: t.centre_id, subjectCode: t.subject_code, variant: t.subject_variant ?? '', batch: t.batch, students: t.students,
+      panel: t.panel, seatFrom: t.seat_from, seatTo: t.seat_to,
     }))),
     [data.timetable],
   );
   const active = useMemo(() => data.assignments.filter((a) => a.status === 'active'), [data.assignments]);
   // Cancelled duties stay visible on their day, so the chairperson sees what happened.
   const cancelled = useMemo(() => data.assignments.filter((a) => a.status === 'cancelled'), [data.assignments]);
-  const cancelledIn = (s: { date: string; centreId: string; subjectCode: string; variant?: string }) =>
-    cancelled.filter((a) => slotKey({ date: a.exam_date, centreId: a.centre_id, subjectCode: a.subject_code, variant: a.subject_variant }) === slotKey(s));
+  const cancelledIn = (s: { date: string; centreId: string; subjectCode: string; variant?: string; panel?: number }) =>
+    cancelled.filter((a) => slotKey({ date: a.exam_date, centreId: a.centre_id, subjectCode: a.subject_code, variant: a.subject_variant, panel: a.panel }) === slotKey(s));
   const seniors = data.faculty.filter((f) => f.is_senior && f.is_available).length;
 
   // Seats a set of duties leaves empty, from the timetable and the PCs.
   const missingSeats = (duties: readonly Duty[]): UnfilledSeat[] => {
     const unfilled: UnfilledSeat[] = [];
     for (const s of slots) {
-      const need = seatsFor(college.get(s.centreId)?.pcs ?? null, rules);
+      const need = seatsForSlot(s, college.get(s.centreId)?.pcs ?? null, rules);
       const here = duties.filter((d) => slotKey(d) === slotKey(s));
       for (const role of ['senior', 'junior'] as const) {
         const missing = need[role] - here.filter((d) => d.seatRole === role).length;
-        for (let i = 0; i < missing; i++) unfilled.push({ date: s.date, centreId: s.centreId, subjectCode: s.subjectCode, variant: s.variant, seatRole: role });
+        for (let i = 0; i < missing; i++) unfilled.push({ date: s.date, centreId: s.centreId, subjectCode: s.subjectCode, variant: s.variant, ...(s.panel ? { panel: s.panel } : {}), seatRole: role });
       }
     }
     return unfilled;
@@ -106,7 +111,7 @@ export function AllocateTab({ sessionId, data, reload, onError, rules, published
     try {
       const sheets = await readWorkbookRows(file);
       const parsed = parseManualAllocation(sheets, {
-        slots: slots.map((x) => ({ date: x.date, centreId: x.centreId, subjectCode: x.subjectCode, variant: x.variant ?? '' })),
+        slots: slots.map((x) => ({ date: x.date, centreId: x.centreId, subjectCode: x.subjectCode, variant: x.variant ?? '', ...(x.panel ? { panel: x.panel } : {}) })),
         colleges: data.colleges.map((c) => ({ id: c.id, code: c.code, raw_name: c.raw_name, full_name: c.full_name, aliases: otherCodesOf(rules, c.code) })),
         faculty: data.faculty,
         subjects: data.subjects,
@@ -133,7 +138,7 @@ export function AllocateTab({ sessionId, data, reload, onError, rules, published
           .filter((_, j) => j < i)
           .map((o) => ({ date: o.date, facultyId: o.facultyId, centreId: o.centreId, batches: batchesOf.get(slotKey(o)) ?? [] }));
         const problems = checkDuty(
-          { date: d.date, centreId: d.centreId, facultyId: d.facultyId, batches: batchesOf.get(slotKey(d)) ?? [] },
+          { date: d.date, centreId: d.centreId, facultyId: d.facultyId, batches: batchesOf.get(slotKey(d)) ?? [], panel: d.panel },
           { id: f.id, collegeId: f.college_data_id, isSenior: f.is_senior, isVisiting: f.is_visiting, isAvailable: f.is_available, subjectCodes: f.subject_codes },
           others,
           rules,
@@ -248,6 +253,7 @@ export function AllocateTab({ sessionId, data, reload, onError, rules, published
       centreId: a.centre_id,
       subjectCode: a.subject_code,
       variant: a.subject_variant ?? '',
+      ...(a.panel ? { panel: a.panel } : {}),
       facultyId: a.faculty_id,
       seatRole: a.seat_role as Duty['seatRole'],
       tier: facultyTier(faculty.get(a.faculty_id)?.subject_codes ?? [], slotSubject({ subjectCode: a.subject_code, variant: a.subject_variant }), practicalCodes),
@@ -263,7 +269,7 @@ export function AllocateTab({ sessionId, data, reload, onError, rules, published
   const savedRow = useMemo(() => {
     const m = new Map<string, DutyAssignment>();
     for (const a of active) {
-      m.set(`${slotKey({ date: a.exam_date, centreId: a.centre_id, subjectCode: a.subject_code, variant: a.subject_variant })}|${a.faculty_id}`, a);
+      m.set(`${slotKey({ date: a.exam_date, centreId: a.centre_id, subjectCode: a.subject_code, variant: a.subject_variant, panel: a.panel })}|${a.faculty_id}`, a);
     }
     return m;
   }, [active]);
@@ -274,6 +280,7 @@ export function AllocateTab({ sessionId, data, reload, onError, rules, published
     if (!shown) return out;
     const byDay = new Map<string, typeof slots>();
     for (const s of slots) {
+      if (s.panel) continue;
       const k = `${s.date}|${s.centreId}`;
       if (!byDay.has(k)) byDay.set(k, []);
       byDay.get(k)!.push(s);
@@ -303,7 +310,8 @@ export function AllocateTab({ sessionId, data, reload, onError, rules, published
       date,
       slots: slots
         .filter((s) => s.date === date)
-        .sort((a, b) => (college.get(a.centreId)?.code ?? '').localeCompare(college.get(b.centreId)?.code ?? '')),
+        .sort((a, b) => (college.get(a.centreId)?.code ?? '').localeCompare(college.get(b.centreId)?.code ?? '')
+          || a.subjectCode.localeCompare(b.subjectCode) || (a.panel ?? 0) - (b.panel ?? 0)),
     }));
   }, [slots, college]);
 
@@ -324,7 +332,7 @@ export function AllocateTab({ sessionId, data, reload, onError, rules, published
         <CardHeader>
           <CardTitle>Allocate duties</CardTitle>
           <CardDescription>
-            Order: senior seats to seniors, then seniors without a duty take junior seats, then juniors. Only faculty who teach the practical are allocated. Where no teacher of the subject is free, the seat stays empty: fill it by hand with anyone you choose.
+            Order: senior seats to seniors, then seniors without a duty take junior seats, then juniors. Only faculty who teach the practical are allocated. Where no teacher of the subject is free, the seat stays empty: fill it by hand with anyone you choose. Panel-wise practicals get two examiners per panel (Examiner 1 a senior), whatever the PCs, and may be at the examiner's own college.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -490,10 +498,17 @@ export function AllocateTab({ sessionId, data, reload, onError, rules, published
                   return (
                     <div key={slotKey(s)} className="grid gap-2 py-3 md:grid-cols-[240px_1fr] md:gap-4 md:px-3">
                       <div>
-                        <div className="font-medium">{c?.code} <span className="text-xs text-muted-foreground">{c?.pcs ?? '?'} PCs</span></div>
+                        <div className="flex flex-wrap items-center gap-2 font-medium">
+                          {c?.code}
+                          {s.panel
+                            ? <Badge variant="secondary" className="font-semibold">Panel {s.panel}</Badge>
+                            : <span className="text-xs font-normal text-muted-foreground">{c?.pcs ?? '?'} PCs</span>}
+                        </div>
                         <div className="text-sm [overflow-wrap:anywhere]">{subjectName(subject, s.subjectCode, s.variant)}</div>
-                        <div className="text-xs text-muted-foreground">
-                          {s.students} students · {s.batchLabels?.length ? `Batch ${s.batchLabels.join(', ')}` : `${s.batches} batches`}
+                        <div className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                          {s.panel
+                            ? `${s.students} students${s.sessions?.length ? ` · ${s.sessions.join(' · ')}` : ''}`
+                            : `${s.students} students · ${s.batchLabels?.length ? `Batch ${s.batchLabels.join(', ')}` : `${s.batches} batches`}`}
                         </div>
                         {remarks.get(slotKey(s))?.map((r) => (
                           <div key={r} className="mt-1 text-xs text-amber-700 dark:text-amber-400 [overflow-wrap:anywhere]">{r}</div>
@@ -505,7 +520,7 @@ export function AllocateTab({ sessionId, data, reload, onError, rules, published
                             const f = faculty.get(d.facultyId);
                             return (
                               <li key={d.facultyId} className="flex flex-wrap items-center gap-2 text-sm">
-                                <span className="w-full text-xs text-muted-foreground sm:w-24">{d.seatRole === 'senior' ? 'Senior seat' : 'Junior seat'}</span>
+                                <span className="w-full text-xs text-muted-foreground sm:w-24">{seatName(d.seatRole, s.panel)}</span>
                                 <span className="font-medium">{f ? `${f.title} ${f.name}` : 'Unknown'}</span>
                                 <span className="text-muted-foreground">{f && college.get(f.college_data_id)?.code}</span>
                                 {f && <RankBadge senior={f.is_senior} />}
@@ -532,7 +547,7 @@ export function AllocateTab({ sessionId, data, reload, onError, rules, published
                             const nf = next ? faculty.get(next.faculty_id) : undefined;
                             return (
                               <li key={a.id} className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-                                <span className="w-full text-xs sm:w-24">{a.seat_role === 'senior' ? 'Senior seat' : 'Junior seat'}</span>
+                                <span className="w-full text-xs sm:w-24">{seatName(a.seat_role, s.panel)}</span>
                                 <span className="line-through">{f ? `${f.title} ${f.name}` : 'Unknown'}</span>
                                 <span>{f && college.get(f.college_data_id)?.code}</span>
                                 <Badge variant="destructive" className="font-normal">Cancelled</Badge>
@@ -543,7 +558,7 @@ export function AllocateTab({ sessionId, data, reload, onError, rules, published
                           })}
                           {empty.map((u, i) => (
                             <li key={`empty-${i}`} className="flex flex-wrap items-center gap-2 text-sm text-destructive">
-                              <span className="w-full text-xs sm:w-24">{u.seatRole === 'senior' ? 'Senior seat' : 'Junior seat'}</span>
+                              <span className="w-full text-xs sm:w-24">{seatName(u.seatRole, s.panel)}</span>
                               Not filled
                               {editable && (
                                 <Button variant="outline" size="sm" className="h-7" onClick={() => setTarget({ ...s, batches: s.batchLabels, seatRole: u.seatRole, assignment: null })}>

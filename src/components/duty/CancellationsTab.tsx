@@ -53,7 +53,7 @@ export function CancellationsTab({ data, onError, title = 'Duties' }: TabProps &
         date: a.exam_date,
         centre: college.get(a.centre_id)?.code ?? '',
         subjectCode: a.subject_code,
-        subject: subjectName(subject, a.subject_code, a.subject_variant),
+        subject: `${subjectName(subject, a.subject_code, a.subject_variant)}${a.panel ? ` · Panel ${a.panel}` : ''}`,
         examiner: f ? `${f.title} ${f.name}` : '',
         examinerCollege: f ? college.get(f.college_data_id)?.code ?? '' : '',
         seat: a.seat_role === 'senior' ? 'Senior' : 'Junior',
@@ -128,7 +128,7 @@ export function CancellationsTab({ data, onError, title = 'Duties' }: TabProps &
                     <TableRow key={a.id}>
                       <TableCell className="whitespace-nowrap">{fmtDate(a.exam_date)}</TableCell>
                       <TableCell>{college.get(a.centre_id)?.code}</TableCell>
-                      <TableCell>{subjectName(subject, a.subject_code, a.subject_variant)}</TableCell>
+                      <TableCell>{`${subjectName(subject, a.subject_code, a.subject_variant)}${a.panel ? ` · Panel ${a.panel}` : ''}`}</TableCell>
                       <TableCell>{who(a.faculty_id)}<div className="text-xs text-muted-foreground capitalize">{a.seat_role} seat</div></TableCell>
                       <TableCell>{a.cancel_reason}</TableCell>
                       <TableCell>

@@ -24,6 +24,11 @@
 //   - not at their own college (when the rule is on)
 //   - not at a centre the chairperson blocked for them
 //   - not if marked unavailable, or visiting while visiting is excluded
+//
+// Panel-wise practicals (projects, SDP): every panel is its own slot with
+// one senior seat (Examiner 1) and one junior seat (Examiner 2). PCs do not
+// matter and an examiner may sit at their own college. One examiner takes
+// one panel a day (the pair takes every session of that panel).
 
 import { subjectKey } from './codes';
 import { facultyTier, type PoolTier } from './pools';
@@ -90,6 +95,10 @@ export interface AllocSlot {
   batches: number;
   /** Batch labels ("1", "2"); an examiner's slots at one centre on one day must not share a batch. */
   batchLabels?: readonly string[];
+  /** Panel number for a panel-wise practical; 0 or missing otherwise. */
+  panel?: number;
+  /** Panel-wise: each session's batch and seats, e.g. "P1-M: 1–18", for display. */
+  sessions?: readonly string[];
 }
 
 export interface FixedDuty {
@@ -97,6 +106,7 @@ export interface FixedDuty {
   centreId: string;
   subjectCode: string;
   variant?: string;
+  panel?: number;
   facultyId: string;
   seatRole: SeatRole;
 }
@@ -108,6 +118,7 @@ export interface Duty {
   centreId: string;
   subjectCode: string;
   variant?: string;
+  panel?: number;
   facultyId: string;
   seatRole: SeatRole;
   tier: PoolTier;
@@ -119,6 +130,7 @@ export interface UnfilledSeat {
   centreId: string;
   subjectCode: string;
   variant?: string;
+  panel?: number;
   seatRole: SeatRole;
 }
 
@@ -150,8 +162,31 @@ export interface AllocationInput {
   fixed?: readonly FixedDuty[];
 }
 
-export const slotKey = (s: { date: string; centreId: string; subjectCode: string; variant?: string | null }) =>
-  `${s.date}|${s.centreId}|${s.subjectCode}|${s.variant ?? ''}`;
+export const slotKey = (s: { date: string; centreId: string; subjectCode: string; variant?: string | null; panel?: number | null }) =>
+  `${s.date}|${s.centreId}|${s.subjectCode}|${s.variant ?? ''}${s.panel ? `|P${s.panel}` : ''}`;
+
+/**
+ * Panel number written in a batch cell: "P1-M", "P2", "Panel 3",
+ * "B1 P2", "Batch 1 - Panel 2". Null when there is none.
+ */
+export function panelInBatch(batch: string | null | undefined): number | null {
+  const m = String(batch ?? '').match(/(?:^|[^a-z])p(?:anel)?\s*[-.:#]?\s*(\d+)/i);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * Panel of a timetable row of a panel-wise practical: the panel written in
+ * the batch cell, else the batch number (each batch its own panel), else 1.
+ */
+export function rowPanel(batch: string | null | undefined): number {
+  const p = panelInBatch(batch);
+  if (p) return p;
+  const n = Number(String(batch ?? '').match(/\d+/)?.[0]);
+  return n > 0 ? n : 1;
+}
+
+/** Panel-wise practical: one senior and one junior per panel. */
+export const PANEL_SEATS = { senior: 1, junior: 1 } as const;
 
 /** The subject key of a slot or duty ("CODE" or "CODE#elective"). */
 export const slotSubject = (s: { subjectCode: string; variant?: string | null }) => subjectKey(s.subjectCode, s.variant);
@@ -183,6 +218,11 @@ export function dayClash(mine: readonly DayDuty[], d: DayDuty): string | null {
     if (!a.length || !b.length || a.some((x) => b.includes(x))) return 'Already has a duty in the same batch that day';
   }
   return null;
+}
+
+/** Seats a slot needs: two per panel, or from the centre's PCs. */
+export function seatsForSlot(slot: { panel?: number | null }, pcs: number | null, rules: AllocationRules): { senior: number; junior: number } {
+  return slot.panel ? { ...PANEL_SEATS } : seatsFor(pcs, rules);
 }
 
 /** Seats a centre needs, from its PCs. */
@@ -237,7 +277,7 @@ export function allocate(input: AllocationInput): AllocationResult {
     return takenOf.get(k)!;
   };
   for (const slot of input.slots) {
-    const n = seatsFor(pcsOf.get(slot.centreId) ?? null, rules);
+    const n = seatsForSlot(slot, pcsOf.get(slot.centreId) ?? null, rules);
     for (let i = 0; i < n.senior; i++) seats.push({ slot, role: 'senior', facultyId: null, taken: takenFor(slot) });
     for (let i = 0; i < n.junior; i++) seats.push({ slot, role: 'junior', facultyId: null, taken: takenFor(slot) });
   }
@@ -254,6 +294,7 @@ export function allocate(input: AllocationInput): AllocationResult {
       centreId: seat.slot.centreId,
       subjectCode: seat.slot.subjectCode,
       variant: seat.slot.variant ?? '',
+      ...(seat.slot.panel ? { panel: seat.slot.panel } : {}),
       facultyId: f.id,
       seatRole: seat.role,
       tier: facultyTier(f.subjectCodes, slotSubject(seat.slot), practicalCodes),
@@ -286,7 +327,8 @@ export function allocate(input: AllocationInput): AllocationResult {
     && (count.get(person(f.id)) ?? 0) < limit
     && !seat.taken.has(person(f.id))
     && !dayClash(busy.get(person(f.id)) ?? [], dayOf(seat))
-    && !(rules.avoidOwnCollege && people.colleges(f.id).has(seat.slot.centreId))
+    // Panel-wise practicals may be examined at the examiner's own college.
+    && !(rules.avoidOwnCollege && !seat.slot.panel && people.colleges(f.id).has(seat.slot.centreId))
     && !blocked.get(f.id)?.has(seat.slot.centreId);
 
   // Everyone who can sit teaches the practical; the duty limits passed to
@@ -352,13 +394,18 @@ export function allocate(input: AllocationInput): AllocationResult {
 
   const unfilled = seats
     .filter((s) => !s.facultyId)
-    .map((s) => ({ date: s.slot.date, centreId: s.slot.centreId, subjectCode: s.slot.subjectCode, variant: s.slot.variant ?? '', seatRole: s.role }));
+    .map((s) => ({
+      date: s.slot.date, centreId: s.slot.centreId, subjectCode: s.slot.subjectCode, variant: s.slot.variant ?? '',
+      ...(s.slot.panel ? { panel: s.slot.panel } : {}),
+      seatRole: s.role,
+    }));
 
   duties.sort((a, b) =>
     a.date.localeCompare(b.date)
     || a.centreId.localeCompare(b.centreId)
     || a.subjectCode.localeCompare(b.subjectCode)
     || (a.variant ?? '').localeCompare(b.variant ?? '')
+    || (a.panel ?? 0) - (b.panel ?? 0)
     || (a.seatRole === b.seatRole ? 0 : a.seatRole === 'senior' ? -1 : 1));
 
   const examiners = new Set(duties.map((d) => person(d.facultyId)));
@@ -382,21 +429,39 @@ export function allocate(input: AllocationInput): AllocationResult {
  * Group timetable batches into one slot per date + centre + subject
  * (+ elective). Batches of the same subject stay together (the same
  * examiners take them all); a different elective is a separate slot.
+ * A panel-wise practical gets one slot per panel instead, with all the
+ * sessions of that panel.
  */
 export function buildSlots(
-  rows: readonly { date: string; centreId: string; subjectCode: string; variant?: string | null; batch?: string | null; students: number | null }[],
+  rows: readonly {
+    date: string; centreId: string; subjectCode: string; variant?: string | null; batch?: string | null; students: number | null;
+    panel?: number | null; seatFrom?: string | null; seatTo?: string | null;
+  }[],
 ): AllocSlot[] {
-  const map = new Map<string, AllocSlot & { batchLabels: string[] }>();
+  const map = new Map<string, AllocSlot & { batchLabels: string[]; sessions: string[] }>();
   for (const r of rows) {
     const key = slotKey(r);
-    const s = map.get(key) ?? { date: r.date, centreId: r.centreId, subjectCode: r.subjectCode, variant: r.variant ?? '', students: 0, batches: 0, batchLabels: [] };
+    const s = map.get(key) ?? {
+      date: r.date, centreId: r.centreId, subjectCode: r.subjectCode, variant: r.variant ?? '', students: 0, batches: 0, batchLabels: [], sessions: [],
+      ...(r.panel ? { panel: r.panel } : {}),
+    };
     s.students += r.students ?? 0;
     s.batches += 1;
-    const label = batchLabel(r.batch);
-    if (label && !s.batchLabels.includes(label)) s.batchLabels.push(label);
+    if (r.panel) {
+      // A panel runs at the same time as the centre's other panels: no batch
+      // labels, so the clash rule keeps an examiner to one panel a day.
+      const seats = r.seatFrom || r.seatTo ? `${r.seatFrom ?? ''}–${r.seatTo ?? ''}` : '';
+      const text = [String(r.batch ?? '').trim(), seats].filter(Boolean).join(': ');
+      if (text && !s.sessions.includes(text)) s.sessions.push(text);
+    } else {
+      const label = batchLabel(r.batch);
+      if (label && !s.batchLabels.includes(label)) s.batchLabels.push(label);
+    }
     map.set(key, s);
   }
-  return [...map.values()].sort((a, b) => slotKey(a).localeCompare(slotKey(b)));
+  return [...map.values()]
+    .map(({ sessions, ...s }) => (s.panel ? { ...s, sessions } : s))
+    .sort((a, b) => slotKey(a).localeCompare(slotKey(b)) || (a.panel ?? 0) - (b.panel ?? 0));
 }
 
 /** Groups faculty records that are the same person (see AllocFaculty.personKey). */
@@ -421,7 +486,7 @@ export function personIndex(faculty: readonly AllocFaculty[]) {
  * Pass `people` so another record of the same person counts as well.
  */
 export function checkDuty(
-  d: { date: string; centreId: string; facultyId: string; batches?: readonly string[] },
+  d: { date: string; centreId: string; facultyId: string; batches?: readonly string[]; panel?: number | null },
   faculty: AllocFaculty,
   others: readonly { date: string; facultyId: string; centreId?: string; batches?: readonly string[] }[],
   rules: AllocationRules,
@@ -436,7 +501,7 @@ export function checkDuty(
   // Others without a centre (older callers) count as a clash on that day.
   const clash = dayClash(mine.map((o) => ({ date: o.date, centreId: o.centreId ?? '?', batches: o.batches })), d);
   if (clash) problems.push(clash);
-  if (rules.avoidOwnCollege && colleges.has(d.centreId)) problems.push('Own college');
+  if (rules.avoidOwnCollege && !d.panel && colleges.has(d.centreId)) problems.push('Own college');
   if (blocked?.has(d.centreId)) problems.push('Blocked for this centre');
   if (!faculty.isAvailable) problems.push('Marked unavailable');
   if (mine.length >= rules.maxDuties) problems.push('Above maximum duties');

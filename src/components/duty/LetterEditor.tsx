@@ -116,6 +116,14 @@ export function LetterEditor({ open, content, template, onClose, onSave }: Props
                 <div className="space-y-1">
                   <Input value={d.subject} placeholder="Subject" onChange={(e) => setRow(i, { subject: e.target.value })} aria-label="Subject" />
                   <Input value={d.subjectCode} placeholder="Subject code" onChange={(e) => setRow(i, { subjectCode: e.target.value })} aria-label="Subject code" />
+                  <Input
+                    type="number"
+                    min={0}
+                    value={d.panel ?? ''}
+                    placeholder="Panel (panel-wise only)"
+                    onChange={(e) => setRow(i, { panel: Number(e.target.value) || undefined })}
+                    aria-label="Panel"
+                  />
                 </div>
                 <Input type="number" min={0} value={d.students} onChange={(e) => setRow(i, { students: Number(e.target.value) })} aria-label="Students" />
                 <Input type="number" min={0} value={d.batches} onChange={(e) => setRow(i, { batches: Number(e.target.value) })} aria-label="Batches" />

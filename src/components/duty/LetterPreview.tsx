@@ -1,6 +1,6 @@
 import { Mail } from 'lucide-react';
 import { fmtIsoDate, fmtLetterDate } from '@/lib/duty/letterSettings';
-import { printCode, rowCentre, tableSubject, type LetterContent } from '@/lib/duty/letter';
+import { isPanelLetter, printCode, rowCentre, tableSubject, type LetterContent } from '@/lib/duty/letter';
 
 const paras = (text: string, className = 'mb-3') =>
   text.split(/\n\s*\n/).filter((p) => p.trim()).map((p, i) => <p key={i} className={`${className} whitespace-pre-line`}>{p}</p>);
@@ -31,7 +31,28 @@ export function LetterPreview({ content: c }: { content: LetterContent }) {
         {c.subjectLine && <p className="mb-7 font-bold italic">Subject: {c.subjectLine}</p>}
         {c.salutation && <p className="mb-4">{c.salutation}</p>}
         {paras(c.opening, 'mb-2')}
-        {c.duties.length > 0 && (
+        {isPanelLetter(c.duties) ? (
+          <div className="mb-6 ml-[5%] mr-[-2%] overflow-x-auto">
+            <table className="w-full border-collapse text-center">
+              <thead>
+                <tr>
+                  <th className={cell}>Date</th>
+                  <th className={cell}>College</th>
+                  <th className={cell}>Panel</th>
+                </tr>
+              </thead>
+              <tbody>
+                {c.duties.map((d, i) => (
+                  <tr key={i}>
+                    <td className={cell}>{fmtLetterDate(d.date)}</td>
+                    <td className={cell}>{rowCentre(d)}</td>
+                    <td className={cell}>{d.panel}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : c.duties.length > 0 && (
           <div className="mb-6 ml-[5%] mr-[-2%] overflow-x-auto">
             <table className="w-full border-collapse">
               <thead>
@@ -49,6 +70,7 @@ export function LetterPreview({ content: c }: { content: LetterContent }) {
                     <td className={`${cell} text-center`}>
                       <div>{tableSubject(d.subject || d.subjectCode)}</div>
                       {d.subject && d.subject !== d.subjectCode && <div>({printCode(d.subjectCode)})</div>}
+                      {d.panel ? <div>Panel {d.panel}</div> : null}
                       {c.examTime && <div>[ Time : {c.examTime} ]</div>}
                     </td>
                   </tr>

@@ -626,6 +626,7 @@ export async function saveTimetable(sessionId: string, rows: TimetableRow[], lin
       centre_id: centreId(r.centreCode),
       subject_code: r.subjectCode,
       subject_variant: r.subjectVariant,
+      panel: r.panel ?? 0,
       batch: r.batch,
       seat_from: r.seatFrom,
       seat_to: r.seatTo,
@@ -681,6 +682,7 @@ export async function saveAllocation(sessionId: string, duties: Duty[]) {
       centre_id: d.centreId,
       subject_code: d.subjectCode,
       subject_variant: d.variant ?? '',
+      panel: d.panel ?? 0,
       faculty_id: d.facultyId,
       seat_role: d.seatRole,
     })),
@@ -691,7 +693,7 @@ export async function saveAllocation(sessionId: string, duties: Duty[]) {
 /** Fill one empty seat by hand. */
 export async function addDuty(
   sessionId: string,
-  d: { date: string; centreId: string; subjectCode: string; variant?: string; facultyId: string; seatRole: 'senior' | 'junior' },
+  d: { date: string; centreId: string; subjectCode: string; variant?: string; panel?: number; facultyId: string; seatRole: 'senior' | 'junior' },
 ) {
   const { error } = await supabase.from('duty_assignments').insert({
     session_id: sessionId,
@@ -699,6 +701,7 @@ export async function addDuty(
     centre_id: d.centreId,
     subject_code: d.subjectCode,
     subject_variant: d.variant ?? '',
+    panel: d.panel ?? 0,
     faculty_id: d.facultyId,
     seat_role: d.seatRole,
   });
@@ -1105,6 +1108,22 @@ export async function deleteDraftLetters(ids: string[]): Promise<number> {
     fail(error);
     deleted += data?.length ?? 0;
   }
+  return deleted;
+}
+
+/**
+ * Delete letters whatever their state (finalised and sent too). A sent
+ * letter disappears from the college admin's My Duties page. Returns how
+ * many were deleted.
+ */
+export async function deleteLetters(ids: readonly string[]): Promise<number> {
+  let deleted = 0;
+  for (let i = 0; i < ids.length; i += 100) {
+    const { data, error } = await supabase.from('duty_letters').delete().in('id', ids.slice(i, i + 100)).select('id');
+    fail(error);
+    deleted += data?.length ?? 0;
+  }
+  if (ids.length && !deleted) throw new Error('No letter was deleted. Only the chairperson can delete letters; please sign in again and retry.');
   return deleted;
 }
 

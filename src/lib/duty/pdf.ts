@@ -10,7 +10,7 @@
 
 import type { jsPDF as JsPDF } from 'jspdf';
 import { fmtIsoDate, fmtLetterDate } from './letterSettings';
-import { letterFileNames, printCode, rowCentre, tableSubject, type LetterContent } from './letter';
+import { isPanelLetter, letterFileNames, printCode, rowCentre, tableSubject, type LetterContent } from './letter';
 import type { DutyTableRow } from './dutyTable';
 
 async function libs() {
@@ -134,8 +134,20 @@ function drawLetter(doc: JsPDF, autoTable: AutoTable, c: LetterContent) {
   if (c.salutation.trim()) write(c.salutation, { gap: 4 });
   paragraphs(c.opening, 'normal', 2);
 
-  // Duty table: Date | College | Subject (name, code, time)
-  if (c.duties.length) {
+  // Panel-wise duties only: Date | College | Panel (as in the SDP letters).
+  if (isPanelLetter(c.duties)) {
+    autoTable(doc, {
+      startY: y,
+      margin: { left: MARGIN + 9, right: MARGIN - 3 },
+      theme: 'grid',
+      styles: { ...tableStyles, fontSize: 10.5, cellPadding: { top: 0.8, bottom: 0.8, left: 1.2, right: 1.2 }, valign: 'middle', halign: 'center' },
+      headStyles: { fillColor: [255, 255, 255], textColor: 0, fontStyle: 'bold' },
+      head: [['Date', 'College', 'Panel']],
+      body: c.duties.map((d) => [fmtLetterDate(d.date), pdfText(rowCentre(d)), String(d.panel ?? '')]),
+    });
+    y = lastY(y) + 7;
+  } else if (c.duties.length) {
+    // Duty table: Date | College | Subject (name, code, time; panel when a duty is panel-wise)
     autoTable(doc, {
       startY: y,
       margin: { left: MARGIN + 9, right: MARGIN - 3 },
@@ -151,6 +163,7 @@ function drawLetter(doc: JsPDF, autoTable: AutoTable, c: LetterContent) {
         pdfText([
           tableSubject(d.subject || d.subjectCode),
           d.subject && d.subject !== d.subjectCode ? `(${printCode(d.subjectCode)})` : '',
+          d.panel ? `Panel ${d.panel}` : '',
           c.examTime ? `[ Time : ${c.examTime} ]` : '',
         ].filter(Boolean).join('\n')),
       ]),
@@ -318,10 +331,11 @@ export async function dutyTablePdf(rows: readonly DutyTableRow[], meta: DutyTabl
     body: rows.map((r) => [
       `${fmtIsoDate(r.date)}\n${weekday(r.date)}`,
       pdfText(r.centreName && r.centreName !== r.centreCode ? `${r.centreCode}\n${r.centreName}` : r.centreCode),
-      pdfText(r.subject),
+      pdfText(r.panel ? `${r.subject}
+Panel ${r.panel}` : r.subject),
       r.subjectCode,
       r.students ? String(r.students) : '',
-      r.batches ? String(r.batches) : '',
+      r.panel ? 'Panel' : r.batches ? String(r.batches) : '',
       pdfText(names(r, 'senior')),
       pdfText(names(r, 'junior')),
     ]),
@@ -339,15 +353,15 @@ export async function dutyTablePdf(rows: readonly DutyTableRow[], meta: DutyTabl
 export async function dutyTableXlsx(rows: readonly DutyTableRow[], sheetTitle = 'Duties'): Promise<Blob> {
   const XLSX = await import('xlsx');
   const aoa: (string | number)[][] = [
-    ['Date', 'Day', 'Centre code', 'Centre', 'Subject code', 'Subject', 'Students', 'Batches', 'Seat', 'Examiner', 'Examiner college'],
+    ['Date', 'Day', 'Centre code', 'Centre', 'Subject code', 'Subject', 'Panel', 'Students', 'Batches', 'Seat', 'Examiner', 'Examiner college'],
   ];
   for (const r of rows) {
-    const base = [fmtIsoDate(r.date), weekday(r.date), r.centreCode, r.centreName, r.subjectCode, r.subject, r.students || '', r.batches || ''];
+    const base = [fmtIsoDate(r.date), weekday(r.date), r.centreCode, r.centreName, r.subjectCode, r.subject, r.panel || '', r.students || '', r.batches || ''];
     if (!r.examiners.length) aoa.push([...base, '', 'Not filled', '']);
     for (const e of r.examiners) aoa.push([...base, e.role === 'senior' ? 'Senior' : 'Junior', e.name, e.collegeCode]);
   }
   const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws['!cols'] = [12, 11, 12, 40, 18, 36, 9, 8, 8, 30, 14].map((wch) => ({ wch }));
+  ws['!cols'] = [12, 11, 12, 40, 18, 36, 7, 9, 8, 8, 30, 14].map((wch) => ({ wch }));
   ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: aoa.length - 1, c: aoa[0].length - 1 } }) };
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, sheetTitle.slice(0, 31));

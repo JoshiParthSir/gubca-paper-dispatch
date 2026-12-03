@@ -17,6 +17,8 @@ import { matchCentres, parseTimetable, type CentreMatch, type ParsedTimetable } 
 import { keyCode, needsConfirm, resolveTimetableCodes, splitSubjectKey, type CodeMatch } from '@/lib/duty/codes';
 import { electiveNeedsLook, suggestElectives, type ElectiveHow, type ElectiveOption } from '@/lib/duty/electives';
 import { shortCode, type TabProps } from './lookups';
+import { panelInBatch, rowPanel } from '@/lib/duty/allocate';
+import { Switch } from '@/components/ui/switch';
 import { CollegeLinksCard } from './CollegeLinksCard';
 import { FormReport } from './FormReport';
 
@@ -99,6 +101,8 @@ export function ImportTab({ sessionId, data, reload, onError, rules, onRulesChan
   const [pickedCodes, setPickedCodes] = useState<Map<string, string>>(new Map());
   /** Timetable row index -> elective (variant) picked by hand. */
   const [pickedElectives, setPickedElectives] = useState<Map<number, string>>(new Map());
+  /** Timetable code -> panel-wise, only for switches set by hand. */
+  const [pickedPanel, setPickedPanel] = useState<Map<string, boolean>>(new Map());
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState<'' | 'form' | 'tt' | 'save-form' | 'save-tt'>('');
   const [master, setMaster] = useState<MasterCollege[]>([]);
@@ -141,6 +145,7 @@ export function ImportTab({ sessionId, data, reload, onError, rules, onRulesChan
       setPicked(new Map());
       setPickedCodes(new Map());
       setPickedElectives(new Map());
+      setPickedPanel(new Map());
       setTimetable(tt);
       setChecked(false);
     } catch (e) {
@@ -207,6 +212,17 @@ export function ImportTab({ sessionId, data, reload, onError, rules, onRulesChan
       };
     });
   }, [timetable, pool, rules.codeMap, pickedCodes]);
+
+  // Panel-wise practicals (projects, SDP): two examiners per panel, no PCs,
+  // own college allowed. On by default when the batch cells name panels.
+  const panelWise = useMemo(() => {
+    const out = new Map<string, boolean>();
+    for (const code of timetable?.subjectCodes ?? []) {
+      const named = !!timetable?.rows.some((r) => r.subjectCode === code && panelInBatch(r.batch));
+      out.set(code, pickedPanel.get(code) ?? named);
+    }
+    return out;
+  }, [timetable, pickedPanel]);
 
   // Which elective each batch is. Elective subjects share a code and the
   // timetable usually gives only the code, so each batch of such a code gets
@@ -289,7 +305,11 @@ export function ImportTab({ sessionId, data, reload, onError, rules, onRulesChan
       await saveCodeCorrections(sessionId, renames);
       const renamed = new Map(renames.map((r) => [r.from, r.to]));
       const subjects = data.subjects.map((x) => ({ ...x, code: renamed.get(x.code) ?? x.code }));
-      const rows = timetable.rows.map((r, i) => ({ ...r, subjectVariant: electives.rows[i]?.variant ?? '' }));
+      const rows = timetable.rows.map((r, i) => ({
+        ...r,
+        subjectVariant: electives.rows[i]?.variant ?? '',
+        panel: panelWise.get(r.subjectCode) ? rowPanel(r.batch) : 0,
+      }));
       await saveTimetable(sessionId, rows, map, subjects);
       if (renames.length) await onRulesChanged();
       await autoLinkColleges(sessionId);
@@ -350,7 +370,7 @@ export function ImportTab({ sessionId, data, reload, onError, rules, onRulesChan
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><FileSpreadsheet className="h-5 w-5" /> 2. Practical timetable</CardTitle>
           <CardDescription>
-            One row per batch: Date, Centre, Subject Code, Batch, Seat From, Seat To. The practical subjects are taken from this file.
+            One row per batch: Date, Centre, Subject Code, Batch, Seat From, Seat To. The practical subjects are taken from this file. For panel-wise practicals (projects, SDP) write the panel in the Batch cell, one row per panel per session, e.g. P1-M, P1-A, or "B1 Panel 2".
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -397,6 +417,19 @@ export function ImportTab({ sessionId, data, reload, onError, rules, onRulesChan
                           <SelectItem value={NO_COLUMN}>Not in the form (no faculty)</SelectItem>
                         </SelectContent>
                       </Select>
+                      <label className="flex min-h-10 items-start gap-2.5 rounded-md bg-muted/50 p-2 text-xs">
+                        <Switch
+                          checked={panelWise.get(r.code) ?? false}
+                          onCheckedChange={(v) => setPickedPanel((m) => new Map(m).set(r.code, v))}
+                          aria-label={`${r.code} is panel-wise`}
+                        />
+                        <span>
+                          <span className="font-medium">Panel-wise</span>
+                          {panelWise.get(r.code)
+                            ? ` · ${new Set(timetable.rows.filter((x) => x.subjectCode === r.code).map((x) => `${x.date}|${x.centreCode}|${rowPanel(x.batch)}`)).size} panel-days, 2 examiners each (1 senior). No PCs; own college allowed.`
+                            : ' (projects, SDP): 2 examiners per panel instead of seats by PCs.'}
+                        </span>
+                      </label>
                       {r.how === 'ambiguous' && !pickedCodes.has(r.code) && (
                         <p className="text-xs text-amber-600 dark:text-amber-400">Ambiguous code: {r.candidates.join(', ')} share the number {r.code.match(/\d{3}/)?.[0]}. Pick the right one.</p>
                       )}

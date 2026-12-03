@@ -15,6 +15,21 @@ Branch: `feature/duty-allocation`.
 8. Chairperson sees every PDF. A college admin sees only their college's duties and can generate / download those letters. Everything else is chairperson-only.
 9. Duty Allocation is a new feature of paperdispatch.app.
 
+### Panel-wise practicals (Sem 6 SDP, Sem 7 projects, Sem 8 MERN)
+
+- Not run on PCs but in panels. Set per practical code on the Import step ("Panel-wise");
+  switched on by itself when the Batch cells name panels (`P1-M`, `P1-A`, `Panel 2`, `B1 P2`).
+- Each panel (date + centre + practical + panel no.) gets two examiners: Examiner 1 a senior,
+  Examiner 2 anyone. PCs are ignored. The same pair takes every session of that panel; one
+  panel per examiner per day.
+- An examiner may be at their own college (the own-college rule does not apply), both in the
+  automatic run and when picked by hand.
+- Letter table for panel-only letters: Date | College | Panel (as in the SDP-II letter).
+  A letter mixing panel and PC duties keeps the subject table with "Panel N" under the subject.
+- Hand-made allocation Excel: the panel is read from a Panel or Batches column ("Panel 1 - Morning…").
+- DB: `panel` (smallint, 0 = not panel-wise) on `duty_timetable` and `duty_assignments`
+  (migration 20261203200000, applied 2026-12-03); cancel-and-replace keeps the panel.
+
 ---
 
 ## Status
