@@ -14,14 +14,18 @@
 // then up to the maximum, so the load stays spread.
 //
 // Hard rules (never broken by the automatic run):
-//   - only faculty who teach this practical
-//   - one duty per examiner per day (the same person listed by two
-//     colleges counts as one examiner)
+//   - only faculty who teach this practical (an elective is its own
+//     subject: a Tableau teacher never takes a Graphics duty)
+//   - never two centres on one day for an examiner (the same person listed
+//     by two colleges counts as one examiner); several duties at the same
+//     centre on one day only when their batches differ (a small centre's
+//     Tableau batch and Graphics batch)
 //   - never above the maximum duties
 //   - not at their own college (when the rule is on)
 //   - not at a centre the chairperson blocked for them
 //   - not if marked unavailable, or visiting while visiting is excluded
 
+import { subjectKey } from './codes';
 import { facultyTier, type PoolTier } from './pools';
 
 export interface AllocationRules {
@@ -65,6 +69,7 @@ export interface AllocFaculty {
   isSenior: boolean;
   isVisiting: boolean;
   isAvailable: boolean;
+  /** Subject keys: "CODE" or "CODE#elective" (see codes.ts subjectKey). */
   subjectCodes: readonly string[];
 }
 
@@ -74,19 +79,24 @@ export interface AllocCentre {
   pcs: number | null;
 }
 
-/** One practical at one centre on one day (all its batches together). */
+/** One practical (one elective) at one centre on one day, all its batches together. */
 export interface AllocSlot {
   date: string;
   centreId: string;
   subjectCode: string;
+  /** Elective of the slot ("" for an ordinary subject). */
+  variant?: string;
   students: number;
   batches: number;
+  /** Batch labels ("1", "2"); an examiner's slots at one centre on one day must not share a batch. */
+  batchLabels?: readonly string[];
 }
 
 export interface FixedDuty {
   date: string;
   centreId: string;
   subjectCode: string;
+  variant?: string;
   facultyId: string;
   seatRole: SeatRole;
 }
@@ -97,6 +107,7 @@ export interface Duty {
   date: string;
   centreId: string;
   subjectCode: string;
+  variant?: string;
   facultyId: string;
   seatRole: SeatRole;
   tier: PoolTier;
@@ -107,6 +118,7 @@ export interface UnfilledSeat {
   date: string;
   centreId: string;
   subjectCode: string;
+  variant?: string;
   seatRole: SeatRole;
 }
 
@@ -130,7 +142,7 @@ export interface AllocationInput {
   centres: readonly AllocCentre[];
   faculty: readonly AllocFaculty[];
   rules: AllocationRules;
-  /** Practical subject codes in this timetable (for the tiers). */
+  /** Practical subject keys in this timetable (for the tiers). */
   practicalCodes: readonly string[];
   /** facultyId -> centre ids they must not be sent to. */
   blocked?: ReadonlyMap<string, ReadonlySet<string>>;
@@ -138,8 +150,40 @@ export interface AllocationInput {
   fixed?: readonly FixedDuty[];
 }
 
-export const slotKey = (s: { date: string; centreId: string; subjectCode: string }) =>
-  `${s.date}|${s.centreId}|${s.subjectCode}`;
+export const slotKey = (s: { date: string; centreId: string; subjectCode: string; variant?: string | null }) =>
+  `${s.date}|${s.centreId}|${s.subjectCode}|${s.variant ?? ''}`;
+
+/** The subject key of a slot or duty ("CODE" or "CODE#elective"). */
+export const slotSubject = (s: { subjectCode: string; variant?: string | null }) => subjectKey(s.subjectCode, s.variant);
+
+/** "B1", "Batch 1", "1" -> "1"; anything else upper-cased. */
+export const batchLabel = (b: string | null | undefined) => {
+  const t = String(b ?? '').trim();
+  return t.match(/\d+/)?.[0] ?? t.toUpperCase();
+};
+
+/** An examiner's duty on a day, for the clash rules. */
+export interface DayDuty {
+  date: string;
+  centreId: string;
+  batches?: readonly string[];
+}
+
+/**
+ * Why a new duty clashes with the examiner's other duties, or null.
+ * Never two centres on one day; at the same centre only when the batches
+ * are known and differ (unknown batches count as the same time).
+ */
+export function dayClash(mine: readonly DayDuty[], d: DayDuty): string | null {
+  for (const o of mine) {
+    if (o.date !== d.date) continue;
+    if (o.centreId !== d.centreId) return 'Already has a duty at another centre that day';
+    const a = o.batches ?? [];
+    const b = d.batches ?? [];
+    if (!a.length || !b.length || a.some((x) => b.includes(x))) return 'Already has a duty in the same batch that day';
+  }
+  return null;
+}
 
 /** Seats a centre needs, from its PCs. */
 export function seatsFor(pcs: number | null, rules: AllocationRules): { senior: number; junior: number } {
@@ -164,6 +208,8 @@ interface Seat {
   slot: AllocSlot;
   role: SeatRole;
   facultyId: string | null;
+  /** People already on this slot (shared by every seat of the slot). */
+  taken: Set<string>;
 }
 
 export function allocate(input: AllocationInput): AllocationResult {
@@ -177,32 +223,40 @@ export function allocate(input: AllocationInput): AllocationResult {
   const people = personIndex(input.faculty);
   const person = people.person;
   const count = new Map<string, number>(); // person -> duties
-  const busy = new Map<string, Set<string>>(); // person -> dates
+  const busy = new Map<string, DayDuty[]>(); // person -> duties so far
   const duties: Duty[] = [];
 
   const usable = (f: AllocFaculty) => f.isAvailable && (rules.includeVisiting || !f.isVisiting);
 
   // Build every seat.
   const seats: Seat[] = [];
+  const takenOf = new Map<string, Set<string>>();
+  const takenFor = (slot: AllocSlot) => {
+    const k = slotKey(slot);
+    if (!takenOf.has(k)) takenOf.set(k, new Set());
+    return takenOf.get(k)!;
+  };
   for (const slot of input.slots) {
     const n = seatsFor(pcsOf.get(slot.centreId) ?? null, rules);
-    for (let i = 0; i < n.senior; i++) seats.push({ slot, role: 'senior', facultyId: null });
-    for (let i = 0; i < n.junior; i++) seats.push({ slot, role: 'junior', facultyId: null });
+    for (let i = 0; i < n.senior; i++) seats.push({ slot, role: 'senior', facultyId: null, taken: takenFor(slot) });
+    for (let i = 0; i < n.junior; i++) seats.push({ slot, role: 'junior', facultyId: null, taken: takenFor(slot) });
   }
 
   const take = (seat: Seat, f: AllocFaculty, fixed: boolean) => {
     seat.facultyId = f.id;
     const p = person(f.id);
+    seat.taken.add(p);
     count.set(p, (count.get(p) ?? 0) + 1);
-    if (!busy.has(p)) busy.set(p, new Set());
-    busy.get(p)!.add(seat.slot.date);
+    if (!busy.has(p)) busy.set(p, []);
+    busy.get(p)!.push({ date: seat.slot.date, centreId: seat.slot.centreId, batches: seat.slot.batchLabels });
     duties.push({
       date: seat.slot.date,
       centreId: seat.slot.centreId,
       subjectCode: seat.slot.subjectCode,
+      variant: seat.slot.variant ?? '',
       facultyId: f.id,
       seatRole: seat.role,
-      tier: facultyTier(f.subjectCodes, seat.slot.subjectCode, practicalCodes),
+      tier: facultyTier(f.subjectCodes, slotSubject(seat.slot), practicalCodes),
       fixed,
     });
   };
@@ -217,25 +271,30 @@ export function allocate(input: AllocationInput): AllocationResult {
     if (!seat) {
       const slot = input.slots.find((s) => slotKey(s) === key);
       if (!slot) continue;
-      seat = { slot, role: fd.seatRole, facultyId: null };
+      seat = { slot, role: fd.seatRole, facultyId: null, taken: takenFor(slot) };
       seats.push(seat);
     }
     take(seat, f, true);
   }
 
-  const teaches = (f: AllocFaculty, seat: Seat) => f.subjectCodes.includes(seat.slot.subjectCode);
+  const teaches = (f: AllocFaculty, seat: Seat) => f.subjectCodes.includes(slotSubject(seat.slot));
+  const dayOf = (seat: Seat): DayDuty => ({ date: seat.slot.date, centreId: seat.slot.centreId, batches: seat.slot.batchLabels });
 
   const canSit = (f: AllocFaculty, seat: Seat, limit: number) =>
     usable(f)
     && teaches(f, seat)
     && (count.get(person(f.id)) ?? 0) < limit
-    && !busy.get(person(f.id))?.has(seat.slot.date)
+    && !seat.taken.has(person(f.id))
+    && !dayClash(busy.get(person(f.id)) ?? [], dayOf(seat))
     && !(rules.avoidOwnCollege && people.colleges(f.id).has(seat.slot.centreId))
     && !blocked.get(f.id)?.has(seat.slot.centreId);
 
   // Everyone who can sit teaches the practical; the duty limits passed to
   // fill() keep the load spread.
-  const rank = (f: AllocFaculty) => [
+  // Someone already at this centre that day (another elective's batch)
+  // comes first: one trip instead of two.
+  const rank = (f: AllocFaculty, seat: Seat) => [
+    (busy.get(person(f.id)) ?? []).some((o) => o.date === seat.slot.date && o.centreId === seat.slot.centreId) ? 0 : 1,
     count.get(person(f.id)) ?? 0,
     jitter.get(f.id)!,
   ];
@@ -263,9 +322,9 @@ export function allocate(input: AllocationInput): AllocationResult {
       }
       if (!bestSeat) return;
       let pick = bestOptions[0];
-      let pickRank = rank(pick);
+      let pickRank = rank(pick, bestSeat);
       for (const f of bestOptions.slice(1)) {
-        const r = rank(f);
+        const r = rank(f, bestSeat);
         if (better(r, pickRank)) {
           pick = f;
           pickRank = r;
@@ -293,12 +352,13 @@ export function allocate(input: AllocationInput): AllocationResult {
 
   const unfilled = seats
     .filter((s) => !s.facultyId)
-    .map((s) => ({ date: s.slot.date, centreId: s.slot.centreId, subjectCode: s.slot.subjectCode, seatRole: s.role }));
+    .map((s) => ({ date: s.slot.date, centreId: s.slot.centreId, subjectCode: s.slot.subjectCode, variant: s.slot.variant ?? '', seatRole: s.role }));
 
   duties.sort((a, b) =>
     a.date.localeCompare(b.date)
     || a.centreId.localeCompare(b.centreId)
     || a.subjectCode.localeCompare(b.subjectCode)
+    || (a.variant ?? '').localeCompare(b.variant ?? '')
     || (a.seatRole === b.seatRole ? 0 : a.seatRole === 'senior' ? -1 : 1));
 
   const examiners = new Set(duties.map((d) => person(d.facultyId)));
@@ -318,16 +378,22 @@ export function allocate(input: AllocationInput): AllocationResult {
   };
 }
 
-/** Group timetable batches into one slot per date + centre + subject. */
+/**
+ * Group timetable batches into one slot per date + centre + subject
+ * (+ elective). Batches of the same subject stay together (the same
+ * examiners take them all); a different elective is a separate slot.
+ */
 export function buildSlots(
-  rows: readonly { date: string; centreId: string; subjectCode: string; students: number | null }[],
+  rows: readonly { date: string; centreId: string; subjectCode: string; variant?: string | null; batch?: string | null; students: number | null }[],
 ): AllocSlot[] {
-  const map = new Map<string, AllocSlot>();
+  const map = new Map<string, AllocSlot & { batchLabels: string[] }>();
   for (const r of rows) {
     const key = slotKey(r);
-    const s = map.get(key) ?? { date: r.date, centreId: r.centreId, subjectCode: r.subjectCode, students: 0, batches: 0 };
+    const s = map.get(key) ?? { date: r.date, centreId: r.centreId, subjectCode: r.subjectCode, variant: r.variant ?? '', students: 0, batches: 0, batchLabels: [] };
     s.students += r.students ?? 0;
     s.batches += 1;
+    const label = batchLabel(r.batch);
+    if (label && !s.batchLabels.includes(label)) s.batchLabels.push(label);
     map.set(key, s);
   }
   return [...map.values()].sort((a, b) => slotKey(a).localeCompare(slotKey(b)));
@@ -355,9 +421,9 @@ export function personIndex(faculty: readonly AllocFaculty[]) {
  * Pass `people` so another record of the same person counts as well.
  */
 export function checkDuty(
-  d: { date: string; centreId: string; facultyId: string },
+  d: { date: string; centreId: string; facultyId: string; batches?: readonly string[] },
   faculty: AllocFaculty,
-  others: readonly { date: string; facultyId: string }[],
+  others: readonly { date: string; facultyId: string; centreId?: string; batches?: readonly string[] }[],
   rules: AllocationRules,
   blocked?: ReadonlySet<string>,
   people?: ReturnType<typeof personIndex>,
@@ -367,7 +433,9 @@ export function checkDuty(
   const mine = others.filter((o) => person(o.facultyId) === me);
   const colleges = people?.colleges(d.facultyId) ?? new Set([faculty.collegeId]);
   const problems: string[] = [];
-  if (mine.some((o) => o.date === d.date)) problems.push('Already has a duty that day');
+  // Others without a centre (older callers) count as a clash on that day.
+  const clash = dayClash(mine.map((o) => ({ date: o.date, centreId: o.centreId ?? '?', batches: o.batches })), d);
+  if (clash) problems.push(clash);
   if (rules.avoidOwnCollege && colleges.has(d.centreId)) problems.push('Own college');
   if (blocked?.has(d.centreId)) problems.push('Blocked for this centre');
   if (!faculty.isAvailable) problems.push('Marked unavailable');

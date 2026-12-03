@@ -8,6 +8,7 @@ import { useToast } from '@/hooks/use-toast';
 import { supabase } from '@/integrations/supabase/client';
 import { Settings as SettingsIcon, User, Mail, Shield } from 'lucide-react';
 import { roleLabel } from '@/lib/roles';
+import { MailSettingsCard } from '@/components/settings/MailSettingsCard';
 
 export default function Settings() {
   const { profile } = useAuth();
@@ -108,6 +109,7 @@ export default function Settings() {
       </div>
 
       <div className="grid gap-6 md:grid-cols-2">
+        {profile?.role === 'chairperson' && <MailSettingsCard />}
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">

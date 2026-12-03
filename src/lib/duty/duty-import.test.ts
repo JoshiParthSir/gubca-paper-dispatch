@@ -91,11 +91,11 @@ describe('cleanCollegeCode', () => {
 describe('classifyHeader', () => {
   it('reads subject code and name from faculty headers', () => {
     expect(classifyHeader('Names of Faculty(ies) handling the subject of  DSC-C-BCA-353 P : Practical Solutions Using Python'))
-      .toEqual({ kind: 'faculty', code: 'DSC-C-BCA-353P', name: 'Practical Solutions Using Python' });
+      .toEqual({ kind: 'faculty', code: 'DSC-C-BCA-353P', name: 'Practical Solutions Using Python', isPractical: true });
     expect(classifyHeader('Names of Faculty(ies) handling the subject of DSC-C-BCA-351T : System Analysis: Design & Development'))
-      .toEqual({ kind: 'faculty', code: 'DSC-C-BCA-351T', name: 'System Analysis: Design & Development' });
+      .toEqual({ kind: 'faculty', code: 'DSC-C-BCA-351T', name: 'System Analysis: Design & Development', isPractical: false });
     expect(classifyHeader('Name of the faculty(ies) handling the subject of SEC-356')).toMatchObject({ kind: 'faculty', code: 'SEC-356' });
-    expect(classifyHeader('Names of subject offered in SEC-356')).toEqual({ kind: 'elective' });
+    expect(classifyHeader('Names of subject offered in SEC-356')).toEqual({ kind: 'elective', code: 'SEC-356' });
   });
 });
 

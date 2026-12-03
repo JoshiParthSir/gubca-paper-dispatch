@@ -18,3 +18,6 @@ verify_jwt = false
 
 [functions.cleanup-expired-papers]
 verify_jwt = false
+
+[functions.send-duty-emails]
+verify_jwt = false

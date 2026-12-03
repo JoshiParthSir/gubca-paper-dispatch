@@ -8,7 +8,7 @@ import { useToast } from '@/hooks/use-toast';
 import { Download, FileArchive, Loader2 } from 'lucide-react';
 import { hasCached, useCachedState } from '@/lib/page-cache';
 import { fmtDate } from '@/components/duty/lookups';
-import { letterFileNames, readLetterContent, type LetterContent } from '@/lib/duty/letter';
+import { letterFileNames, readLetterContent, subjectNameOf, type LetterContent } from '@/lib/duty/letter';
 import { comingVisible, loadMyDuties, logDutyDownload, readRules, type MyDutiesData, type SessionData, type DutySession } from '@/lib/duty/store';
 
 /**
@@ -58,7 +58,7 @@ function SessionDuties({ session, data, myCollegeId, onError }: { session: DutyS
 
   const college = new Map(data.colleges.map((c) => [c.id, c]));
   const faculty = new Map(data.faculty.map((f) => [f.id, f]));
-  const subject = new Map(data.subjects.map((s) => [s.code, s.name]));
+  const subjectOf = (code: string, variant?: string | null) => subjectNameOf(data.subjects, code, variant);
   const mine = new Set(data.colleges.filter((c) => myCollegeId && c.college_id === myCollegeId).map((c) => c.id));
   const letterOf = new Map(data.letters.map((l) => [l.faculty_id, readLetterContent(l.content)]));
 
@@ -194,7 +194,7 @@ function SessionDuties({ session, data, myCollegeId, onError }: { session: DutyS
                       <TableCell className="font-medium">{name(a.faculty_id)}</TableCell>
                       <TableCell className="whitespace-nowrap">{fmtDate(a.exam_date)}</TableCell>
                       <TableCell>{college.get(a.centre_id)?.code}</TableCell>
-                      <TableCell>{subject.get(a.subject_code) ?? a.subject_code}</TableCell>
+                      <TableCell>{subjectOf(a.subject_code, a.subject_variant)}</TableCell>
                       <TableCell className="text-right">
                         {letterOf.has(a.faculty_id) ? (
                           <Button variant="ghost" size="sm" onClick={() => one(a.faculty_id)} disabled={busy !== ''}>
@@ -236,7 +236,7 @@ function SessionDuties({ session, data, myCollegeId, onError }: { session: DutyS
                     return (
                       <TableRow key={a.id}>
                         <TableCell className="whitespace-nowrap">{fmtDate(a.exam_date)}</TableCell>
-                        <TableCell>{subject.get(a.subject_code) ?? a.subject_code}</TableCell>
+                        <TableCell>{subjectOf(a.subject_code, a.subject_variant)}</TableCell>
                         <TableCell className="font-medium">{name(a.faculty_id)}</TableCell>
                         <TableCell>{f ? college.get(f.college_data_id)?.code : '–'}</TableCell>
                       </TableRow>

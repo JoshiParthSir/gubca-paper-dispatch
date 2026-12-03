@@ -10,7 +10,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/use-toast';
 import {
-  Download, Eye, FileArchive, FileSpreadsheet, FileText, Loader2, Lock, LockOpen, Pencil, Printer, RefreshCw, Send, Sparkles, Trash2, Undo2,
+  Download, Eye, FileArchive, Mail, FileSpreadsheet, FileText, Loader2, Lock, LockOpen, Pencil, Printer, RefreshCw, Send, Sparkles, Trash2, Undo2,
 } from 'lucide-react';
 import {
   dutiesMatch,
@@ -33,6 +33,7 @@ import { LetterEditor } from './LetterEditor';
 import { LetterPreview } from './LetterPreview';
 import { LetterSettingsCard } from './LetterSettingsCard';
 import { SendLettersDialog } from './SendLettersDialog';
+import { EmailLettersDialog } from './EmailLettersDialog';
 import { Stat } from './shared';
 import { useLookups, type TabProps } from './lookups';
 
@@ -61,6 +62,7 @@ export function LettersTab({ sessionId, data, reload, onError, session, onSessio
   const [editing, setEditing] = useState<Row | null>(null);
   const [search, setSearch] = useState('');
   const [sendOpen, setSendOpen] = useState(false);
+  const [emailOpen, setEmailOpen] = useState(false);
   const [status, setStatus] = useState<'all' | 'draft' | 'final' | 'sent' | 'unsent' | 'check'>('all');
 
   // Settings, carried-over format, chairperson and coordinators.
@@ -339,6 +341,9 @@ export function LettersTab({ sessionId, data, reload, onError, session, onSessio
             <Button variant="outline" onClick={() => setSendOpen(true)} disabled={busy !== ''}>
               <Send className="mr-2 h-4 w-4" /> Send to college admins{sendable.length ? ` (${sendable.length})` : ''}
             </Button>
+            <Button variant="outline" onClick={() => setEmailOpen(true)} disabled={busy !== '' || !rows.some((r) => r.finalised)}>
+              <Mail className="mr-2 h-4 w-4" /> Email to college admins
+            </Button>
             <Button variant="outline" onClick={deleteAllDrafts} disabled={!drafts.length || busy !== ''}>
               {spin('delete-drafts') || <Trash2 className="mr-2 h-4 w-4" />} Delete all drafts{drafts.length ? ` (${drafts.length})` : ''}
             </Button>
@@ -482,6 +487,16 @@ export function LettersTab({ sessionId, data, reload, onError, session, onSessio
         </DialogContent>
       </Dialog>
 
+      <EmailLettersDialog
+        open={emailOpen}
+        onClose={() => setEmailOpen(false)}
+        sessionId={sessionId}
+        letters={rows.filter((r) => r.finalised && r.faculty).map((r) => ({ id: r.letter.id, content: r.content, collegeDataId: r.faculty!.college_data_id }))}
+        colleges={data.colleges}
+        exam={{ examName: settings.examName, semesterLabel: settings.semesterLabel, examMonth: settings.examMonth }}
+        chairperson={contacts.chairperson.name}
+        onDone={reload}
+      />
       <SendLettersDialog
         open={sendOpen}
         letters={sendable.map((r) => ({ id: r.letter.id, name: `${r.content.to.title} ${r.content.to.name}`.trim(), collegeCode: r.collegeCode }))}

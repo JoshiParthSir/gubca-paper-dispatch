@@ -5,7 +5,7 @@ import { FileSpreadsheet, FileText, Loader2 } from 'lucide-react';
 import type { CancellationExportRow } from '@/lib/duty/pdf';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { supabase } from '@/integrations/supabase/client';
-import { fmtDate, useLookups, type TabProps } from './lookups';
+import { fmtDate, subjectName, useLookups, type TabProps } from './lookups';
 
 /**
  * The only place a cancelled duty is shown (rule 4). Allocation, letters
@@ -53,7 +53,7 @@ export function CancellationsTab({ data, onError, title = 'Duties' }: TabProps &
         date: a.exam_date,
         centre: college.get(a.centre_id)?.code ?? '',
         subjectCode: a.subject_code,
-        subject: subject.get(a.subject_code)?.name ?? a.subject_code,
+        subject: subjectName(subject, a.subject_code, a.subject_variant),
         examiner: f ? `${f.title} ${f.name}` : '',
         examinerCollege: f ? college.get(f.college_data_id)?.code ?? '' : '',
         seat: a.seat_role === 'senior' ? 'Senior' : 'Junior',
@@ -128,7 +128,7 @@ export function CancellationsTab({ data, onError, title = 'Duties' }: TabProps &
                     <TableRow key={a.id}>
                       <TableCell className="whitespace-nowrap">{fmtDate(a.exam_date)}</TableCell>
                       <TableCell>{college.get(a.centre_id)?.code}</TableCell>
-                      <TableCell>{subject.get(a.subject_code)?.name ?? a.subject_code}</TableCell>
+                      <TableCell>{subjectName(subject, a.subject_code, a.subject_variant)}</TableCell>
                       <TableCell>{who(a.faculty_id)}<div className="text-xs text-muted-foreground capitalize">{a.seat_role} seat</div></TableCell>
                       <TableCell>{a.cancel_reason}</TableCell>
                       <TableCell>

@@ -12,12 +12,34 @@ import { parseFormResponses, type ParsedForm } from '@/lib/duty/formImport';
 import { collegeAliases, type MasterCollege } from '@/lib/duty/collegeLink';
 import { collegeKey } from '@/lib/duty/names';
 import { downloadTimetableTemplate, readSheetRows, SHEET_ACCEPT } from '@/lib/duty/readSheet';
-import { autoLinkColleges, listMasterColleges, otherCodesOf, saveFormImport, saveTimetable, type SessionRules } from '@/lib/duty/store';
+import { autoLinkColleges, listMasterColleges, otherCodesOf, saveCodeCorrections, saveFormImport, saveTimetable, type SessionRules } from '@/lib/duty/store';
 import { matchCentres, parseTimetable, type CentreMatch, type ParsedTimetable } from '@/lib/duty/timetableImport';
+import { keyCode, needsConfirm, resolveTimetableCodes, splitSubjectKey, type CodeMatch } from '@/lib/duty/codes';
+import { electiveNeedsLook, suggestElectives, type ElectiveHow, type ElectiveOption } from '@/lib/duty/electives';
 import { shortCode, type TabProps } from './lookups';
 import { CollegeLinksCard } from './CollegeLinksCard';
+import { FormReport } from './FormReport';
 
 const NEW_CENTRE = '__new__';
+/** A timetable code with no form column: nobody is counted as teaching it. */
+const NO_COLUMN = '__none__';
+
+const ELECTIVE_HOW: Record<ElectiveHow, string> = {
+  plain: '',
+  named: 'From the timetable',
+  centre: "Centre's own elective (check)",
+  only: 'Only elective',
+  none: 'Pick one',
+};
+
+const CODE_HOW: Record<CodeMatch, string> = {
+  exact: 'Same code',
+  saved: 'Corrected before',
+  number: 'Same 3-digit number',
+  check: 'Check',
+  ambiguous: 'Pick one',
+  none: 'Not in form',
+};
 
 /** Guesses and misses need the chairperson's eye; same code or known alias do not. */
 const needsLook = (c: CentreMatch['confidence']) => c === 'check' || c === 'none';
@@ -73,6 +95,10 @@ export function ImportTab({ sessionId, data, reload, onError, rules, onRulesChan
   const [timetable, setTimetable] = useState<ParsedTimetable | null>(null);
   /** Centre code -> college key (or NEW_CENTRE), only for picks made by hand. */
   const [picked, setPicked] = useState<Map<string, string>>(new Map());
+  /** Timetable code -> form code (or NO_COLUMN), only for picks made by hand. */
+  const [pickedCodes, setPickedCodes] = useState<Map<string, string>>(new Map());
+  /** Timetable row index -> elective (variant) picked by hand. */
+  const [pickedElectives, setPickedElectives] = useState<Map<number, string>>(new Map());
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState<'' | 'form' | 'tt' | 'save-form' | 'save-tt'>('');
   const [master, setMaster] = useState<MasterCollege[]>([]);
@@ -113,6 +139,8 @@ export function ImportTab({ sessionId, data, reload, onError, rules, onRulesChan
     try {
       const tt = parseTimetable(await readSheetRows(file));
       setPicked(new Map());
+      setPickedCodes(new Map());
+      setPickedElectives(new Map());
       setTimetable(tt);
       setChecked(false);
     } catch (e) {
@@ -141,6 +169,93 @@ export function ImportTab({ sessionId, data, reload, onError, rules, onRulesChan
     });
   }, [timetable, formColleges, picked]);
 
+  // Subjects and faculty to match the timetable against: the form file just
+  // read (not saved yet) when there is one, else the saved college data.
+  // Faculty subjects are keys ("CODE" or "CODE#elective").
+  const pool = useMemo(() => {
+    if (form) {
+      return {
+        fromFile: true,
+        subjects: form.subjects.map((x) => ({ code: x.code, variant: x.variant, name: x.name })),
+        faculty: form.colleges.flatMap((c) => c.faculty.map((f) => ({ college: collegeKey(c.code), keys: f.subjectCodes }))),
+      };
+    }
+    const keyOfId = new Map(data.colleges.map((c) => [c.id, collegeKey(c.code)]));
+    return {
+      fromFile: false,
+      subjects: data.subjects.map((x) => ({ code: x.code, variant: x.variant ?? '', name: x.name })),
+      faculty: data.faculty.map((f) => ({ college: keyOfId.get(f.college_data_id) ?? '', keys: f.subject_codes })),
+    };
+  }, [form, data.subjects, data.faculty, data.colleges]);
+
+  // Which form column each timetable code is. The timetable's code is the
+  // correct one; a different form code is renamed to it on save.
+  const codeRows = useMemo(() => {
+    if (!timetable) return [];
+    const formCodes = [...new Set(pool.subjects.map((x) => x.code))];
+    return resolveTimetableCodes(timetable.subjectCodes, formCodes, rules.codeMap).map((r) => {
+      const choice = pickedCodes.get(r.code) ?? r.formCode ?? NO_COLUMN;
+      const formCode = choice === NO_COLUMN ? null : choice;
+      return {
+        ...r,
+        choice,
+        options: [...new Set([...(r.formCode ? [r.formCode] : []), ...r.candidates, ...formCodes.filter((c) => /\d{3}P$/.test(c))])],
+        // Electives count too: "IDC-BCA-235P#graphics and animation" teaches IDC-BCA-235P.
+        faculty: formCode ? pool.faculty.filter((f) => f.keys.some((k) => keyCode(k) === formCode)).length : 0,
+        subjectName: pool.subjects.find((x) => x.code === formCode && !x.variant)?.name ?? null,
+        electiveNames: pool.subjects.filter((x) => x.code === formCode && x.variant).map((x) => x.name),
+      };
+    });
+  }, [timetable, pool, rules.codeMap, pickedCodes]);
+
+  // Which elective each batch is. Elective subjects share a code and the
+  // timetable usually gives only the code, so each batch of such a code gets
+  // an elective: from a "Subject Name" column, else the centre's own
+  // elective, else picked here.
+  const electives = useMemo(() => {
+    if (!timetable) return { rows: [], groups: [] };
+    const formCodeOf = new Map(codeRows.map((r) => [r.code, r.choice === NO_COLUMN ? null : r.choice]));
+    const options = new Map<string, ElectiveOption[]>();
+    for (const code of timetable.subjectCodes) {
+      const fc = formCodeOf.get(code);
+      options.set(code, fc ? pool.subjects.filter((x) => x.code === fc && x.variant).map((x) => ({ variant: x.variant, name: x.name })) : []);
+    }
+    // Electives each centre's own college runs (from its faculty's subjects).
+    const centreRuns = new Map<string, string[]>();
+    for (const c of centreRows) {
+      if (c.link === NEW_CENTRE) continue;
+      for (const code of timetable.subjectCodes) {
+        const fc = formCodeOf.get(code);
+        if (!fc) continue;
+        const runs = new Set(
+          pool.faculty
+            .filter((f) => f.college === c.link)
+            .flatMap((f) => f.keys)
+            .filter((k) => keyCode(k) === fc)
+            .map((k) => splitSubjectKey(k).variant)
+            .filter(Boolean),
+        );
+        centreRuns.set(`${c.centreCode}|${code}`, [...runs]);
+      }
+    }
+    const suggestions = suggestElectives(timetable.rows, options, centreRuns);
+    const rows = timetable.rows.map((r, i) => ({
+      index: i,
+      row: r,
+      options: options.get(r.subjectCode) ?? [],
+      how: suggestions[i].how,
+      variant: pickedElectives.get(i) ?? suggestions[i].variant,
+    }));
+    const groups = new Map<string, typeof rows>();
+    for (const r of rows) {
+      if (!r.options.length) continue;
+      const k = `${r.row.date}|${r.row.centreCode}|${r.row.subjectCode}`;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k)!.push(r);
+    }
+    return { rows, groups: [...groups.values()] };
+  }, [timetable, codeRows, pool, centreRows, pickedElectives]);
+
   const saveForm = async () => {
     if (!form) return;
     setBusy('save-form');
@@ -168,7 +283,15 @@ export function ImportTab({ sessionId, data, reload, onError, rules, onRulesChan
         else if (idByKey.has(r.link)) map.set(r.centreCode, idByKey.get(r.link)!);
         else throw new Error(`Save the college data first: ${r.link} (linked to centre ${r.centreCode}) is not saved yet.`);
       }
-      await saveTimetable(sessionId, timetable.rows, map, data.subjects);
+      const renames = codeRows
+        .filter((r) => r.choice !== NO_COLUMN && r.choice !== r.code)
+        .map((r) => ({ from: r.choice, to: r.code }));
+      await saveCodeCorrections(sessionId, renames);
+      const renamed = new Map(renames.map((r) => [r.from, r.to]));
+      const subjects = data.subjects.map((x) => ({ ...x, code: renamed.get(x.code) ?? x.code }));
+      const rows = timetable.rows.map((r, i) => ({ ...r, subjectVariant: electives.rows[i]?.variant ?? '' }));
+      await saveTimetable(sessionId, rows, map, subjects);
+      if (renames.length) await onRulesChanged();
       await autoLinkColleges(sessionId);
       toast({ title: 'Timetable saved', description: `${timetable.rows.length} batches.` });
       setTimetable(null);
@@ -181,7 +304,10 @@ export function ImportTab({ sessionId, data, reload, onError, rules, onRulesChan
   };
 
   const savedFaculty = data.faculty.length;
-  const needsCheck = centreRows.some((r) => needsLook(r.confidence) && !picked.has(r.centreCode));
+  const needsCheck = centreRows.some((r) => needsLook(r.confidence) && !picked.has(r.centreCode))
+    || codeRows.some((r) => needsConfirm(r.how) && !pickedCodes.has(r.code))
+    || electives.rows.some((r) => r.options.length > 0 && electiveNeedsLook(r.how) && !pickedElectives.has(r.index));
+  const missingElective = electives.rows.some((r) => r.options.length > 0 && !r.variant);
   const unsavedLinks = centreRows.some((r) => r.link !== NEW_CENTRE && !formColleges.find((c) => c.key === r.link)?.saved);
 
   return (
@@ -203,37 +329,7 @@ export function ImportTab({ sessionId, data, reload, onError, rules, onRulesChan
 
           {form && (
             <div className="space-y-4">
-              <div className="flex flex-wrap gap-2">
-                {form.subjects.map((s) => (
-                  <Badge key={s.code} variant={s.isPractical ? 'default' : 'outline'} title={s.name}>
-                    {s.code}{s.isPractical ? ' · practical' : ''}
-                  </Badge>
-                ))}
-              </div>
-              <div className="overflow-x-auto rounded-md border">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>College</TableHead>
-                      <TableHead className="text-right">Students</TableHead>
-                      <TableHead className="text-right">PCs</TableHead>
-                      <TableHead>Faculty</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {form.colleges.map((c) => (
-                      <TableRow key={c.key}>
-                        <TableCell className="font-medium">{c.code}</TableCell>
-                        <TableCell className="text-right">{c.students ?? '–'}</TableCell>
-                        <TableCell className="text-right">{c.pcs ?? '–'}</TableCell>
-                        <TableCell className="text-sm">
-                          {c.faculty.map((f) => `${f.title} ${f.name}${f.isVisiting ? ' (visiting)' : ''}`).join(', ')}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
+              <FormReport form={form} />
               <Warnings items={form.warnings} />
               <div className="flex gap-2">
                 <Button onClick={saveForm} disabled={busy === 'save-form'}>
@@ -271,6 +367,45 @@ export function ImportTab({ sessionId, data, reload, onError, rules, onRulesChan
 
           {timetable && (
             <div className="space-y-4">
+              <div className="space-y-2">
+                <p className="text-sm font-medium">Practical codes</p>
+                <p className="text-xs text-muted-foreground">
+                  The timetable's code is used everywhere. When the form wrote it another way (e.g. IDC-BCA-235P for IDC-BCA-234P), pick the form column here; it is renamed to the timetable's code when you save, and remembered for the next form import.
+                </p>
+                <ul className="grid gap-2 sm:grid-cols-2">
+                  {codeRows.map((r) => (
+                    <li
+                      key={r.code}
+                      className={`space-y-2 rounded-md border p-3 text-sm ${needsConfirm(r.how) && !pickedCodes.has(r.code) ? 'border-amber-500/60 bg-amber-500/5' : ''} ${r.faculty === 0 ? 'border-destructive/60' : ''}`}
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-medium">{r.code}</span>
+                        <Badge variant={needsConfirm(r.how) ? 'outline' : 'secondary'} className={r.how === 'check' || r.how === 'ambiguous' ? 'border-amber-500/60' : ''}>
+                          {CODE_HOW[r.how]}
+                        </Badge>
+                        <Badge variant={r.faculty ? 'secondary' : 'destructive'} className="tabular-nums">{r.faculty} faculty</Badge>
+                      </div>
+                      {r.subjectName && r.subjectName !== r.choice && <p className="text-muted-foreground [overflow-wrap:anywhere]">{r.subjectName}</p>}
+                      {r.electiveNames.length > 0 && (
+                        <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">Electives: {r.electiveNames.join(' · ')}</p>
+                      )}
+                      <label className="block text-xs text-muted-foreground" htmlFor={`code-${r.code}`}>Form column</label>
+                      <Select value={r.choice} onValueChange={(v) => setPickedCodes((m) => new Map(m).set(r.code, v))}>
+                        <SelectTrigger id={`code-${r.code}`} className="min-h-11 sm:min-h-10"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {r.options.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                          <SelectItem value={NO_COLUMN}>Not in the form (no faculty)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      {r.how === 'ambiguous' && !pickedCodes.has(r.code) && (
+                        <p className="text-xs text-amber-600 dark:text-amber-400">Ambiguous code: {r.candidates.join(', ')} share the number {r.code.match(/\d{3}/)?.[0]}. Pick the right one.</p>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+                {pool.fromFile && <p className="text-xs text-muted-foreground">Counted from the college data file you uploaded (not saved yet).</p>}
+                {!pool.subjects.length && <p className="text-sm text-muted-foreground">Upload the college data first to match the codes.</p>}
+              </div>
               <div className="overflow-x-auto rounded-md border">
                 <Table>
                   <TableHeader>
@@ -317,11 +452,51 @@ export function ImportTab({ sessionId, data, reload, onError, rules, onRulesChan
                   </TableBody>
                 </Table>
               </div>
+              {electives.groups.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-sm font-medium">Elective batches</p>
+                  <p className="text-xs text-muted-foreground">
+                    These codes are electives (two subjects share the code). Say which subject each batch is: a Tableau batch gets only Tableau faculty, a Graphics batch only Graphics faculty. Different batches at one centre may be different electives.
+                  </p>
+                  <ul className="grid gap-2 lg:grid-cols-2">
+                    {electives.groups.map((g) => {
+                      const first = g[0].row;
+                      return (
+                        <li key={`${first.date}|${first.centreCode}|${first.subjectCode}`} className="space-y-2 rounded-md border p-3 text-sm">
+                          <p className="font-medium [overflow-wrap:anywhere]">{first.date} · {first.centreCode} · <span className="font-mono">{first.subjectCode}</span></p>
+                          {g.map((r) => {
+                            const look = electiveNeedsLook(r.how) && !pickedElectives.has(r.index);
+                            return (
+                              <div key={r.index} className={`grid gap-1 rounded-md p-2 sm:grid-cols-[1fr_minmax(0,14rem)] sm:items-center sm:gap-3 ${look ? 'bg-amber-500/10' : ''}`}>
+                                <label htmlFor={`elective-${r.index}`} className="text-xs [overflow-wrap:anywhere]">
+                                  <span className="font-medium">{r.row.batch ? `Batch ${r.row.batch}` : 'Batch'}</span>
+                                  {(r.row.seatFrom || r.row.seatTo) && <> · seats {r.row.seatFrom}–{r.row.seatTo}</>}
+                                  {r.row.students != null && <> · {r.row.students} students</>}
+                                  {ELECTIVE_HOW[r.how] && !pickedElectives.has(r.index) && (
+                                    <span className="block text-muted-foreground">{ELECTIVE_HOW[r.how]}</span>
+                                  )}
+                                </label>
+                                <Select value={r.variant || undefined} onValueChange={(v) => setPickedElectives((m) => new Map(m).set(r.index, v))}>
+                                  <SelectTrigger id={`elective-${r.index}`} className="min-h-11 sm:min-h-10"><SelectValue placeholder="Pick the subject" /></SelectTrigger>
+                                  <SelectContent>
+                                    {r.options.map((o) => <SelectItem key={o.variant} value={o.variant}>{o.name}</SelectItem>)}
+                                  </SelectContent>
+                                </Select>
+                              </div>
+                            );
+                          })}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  {missingElective && <p className="text-sm text-destructive">Pick the subject for every elective batch before saving.</p>}
+                </div>
+              )}
               <Warnings items={timetable.warnings} />
               {needsCheck && (
                 <label className="flex items-center gap-2 text-sm">
                   <Checkbox checked={checked} onCheckedChange={(v) => setChecked(v === true)} />
-                  I have checked the centres marked "Check" / "Not found". The linked college decides the PCs and keeps its own faculty from examining there.
+                  I have checked the centres, practical codes and elective batches marked "Check" / "Not found" / "Pick one". The linked college decides the PCs and keeps its own faculty from examining there.
                 </label>
               )}
               {unsavedLinks && (
@@ -330,7 +505,7 @@ export function ImportTab({ sessionId, data, reload, onError, rules, onRulesChan
                 </p>
               )}
               <div className="flex gap-2">
-                <Button onClick={saveTt} disabled={(needsCheck && !checked) || unsavedLinks || busy === 'save-tt'}>
+                <Button onClick={saveTt} disabled={(needsCheck && !checked) || unsavedLinks || missingElective || busy === 'save-tt'}>
                   {busy === 'save-tt' && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                   Save timetable
                 </Button>

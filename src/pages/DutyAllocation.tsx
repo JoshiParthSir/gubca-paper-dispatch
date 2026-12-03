@@ -281,11 +281,11 @@ export default function DutyAllocation() {
           </div>
 
           <TabsContent value="import" className="mt-4"><ImportTab {...tabProps} rules={rules} onRulesChanged={refreshSessions} /></TabsContent>
-          <TabsContent value="faculty" className="mt-4"><FacultyTab {...tabProps} /></TabsContent>
+          <TabsContent value="faculty" className="mt-4"><FacultyTab {...tabProps} rules={rules} onRulesChanged={refreshSessions} /></TabsContent>
           <TabsContent value="rules" className="mt-4">
             <RulesTab {...tabProps} rules={rules} onSaved={refreshSessions} />
           </TabsContent>
-          <TabsContent value="allocate" className="mt-4"><AllocateTab {...tabProps} rules={rules} published={published} session={session} /></TabsContent>
+          <TabsContent value="allocate" className="mt-4"><AllocateTab {...tabProps} rules={rules} published={published} session={session} onRulesChanged={refreshSessions} /></TabsContent>
           <TabsContent value="letters" className="mt-4">
             <LettersTab {...tabProps} session={session} onSessionSaved={refreshSessions} />
           </TabsContent>

@@ -92,7 +92,7 @@ describe('allocate', () => {
     // chairperson to fill by hand; nobody who does not teach it is used.
     const r2 = allocate(input({ slots: [slot('d1', 'A')], centres, faculty: [other, senior] }));
     expect(r2.duties.map((d) => d.facultyId)).toEqual([senior.id]);
-    expect(r2.unfilled).toEqual([{ date: 'd1', centreId: 'A', subjectCode: PY, seatRole: 'junior' }]);
+    expect(r2.unfilled).toEqual([{ date: 'd1', centreId: 'A', subjectCode: PY, variant: '', seatRole: 'junior' }]);
   });
 
   it('never gives one person two duties on a day, even when two colleges list them', () => {
@@ -175,8 +175,8 @@ describe('buildSlots', () => {
       { date: 'd1', centreId: 'A', subjectCode: PY, students: 40 },
       { date: 'd1', centreId: 'B', subjectCode: PY, students: null },
     ])).toEqual([
-      { date: 'd1', centreId: 'A', subjectCode: PY, students: 100, batches: 2 },
-      { date: 'd1', centreId: 'B', subjectCode: PY, students: 0, batches: 1 },
+      { date: 'd1', centreId: 'A', subjectCode: PY, variant: '', students: 100, batches: 2, batchLabels: [] },
+      { date: 'd1', centreId: 'B', subjectCode: PY, variant: '', students: 0, batches: 1, batchLabels: [] },
     ]);
   });
 });

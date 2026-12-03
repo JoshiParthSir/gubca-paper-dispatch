@@ -4,8 +4,9 @@
 import { supabase } from '@/integrations/supabase/client';
 import type { Json, Tables } from '@/integrations/supabase/types';
 import { DEFAULT_RULES, type AllocationRules, type Duty } from './allocate';
+import { normaliseCode, splitSubjectKey, subjectKey } from './codes';
 import type { ParsedForm } from './formImport';
-import { collegeKey } from './names';
+import { collegeKey, parseNameCell, personKey } from './names';
 import type { TimetableRow } from './timetableImport';
 import { matchMasterCollege, type MasterCollege } from './collegeLink';
 import { dutiesMatch, dutyRowsByFaculty, hasActiveDuty, nextRefNumbers, readLetterContent, type LetterContent, type LetterDutyRow } from './letter';
@@ -38,6 +39,20 @@ export interface SessionRules extends AllocationRules {
    * by the database (duty_centre_view_on). Only saveShowComing writes it.
    */
   showComing: ShowComing;
+  /**
+   * Subject code corrections the chairperson confirmed: form code ->
+   * timetable code, e.g. { "IDC-BCA-235P": "IDC-BCA-234P" }. Applied every
+   * time the form is saved, so a re-import keeps the timetable's code.
+   * Only saveCodeCorrections writes it.
+   */
+  codeMap: Record<string, string>;
+  /**
+   * Subjects given to faculty by hand (not in the form), keyed
+   * "COLLEGEKEY|name key": { "LJCCA|parth d joshi": ["IDC-BCA-234P#graphics and animation"] }.
+   * Added again every time the form is saved, so a re-import keeps them.
+   * Only the manual-faculty functions below write it.
+   */
+  manualSubjects: Record<string, string[]>;
 }
 
 export interface ShowComing {
@@ -79,6 +94,64 @@ export function readRules(session: Pick<DutySession, 'rules'> | null | undefined
     blocked: Array.isArray(raw.blocked) ? raw.blocked : [],
     otherCodes: other,
     showComing: readShowComing(raw.showComing),
+    codeMap: readCodeMap(raw.codeMap),
+    manualSubjects: readManualSubjects(raw.manualSubjects),
+  };
+}
+
+function readManualSubjects(v: unknown): Record<string, string[]> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
+  return Object.fromEntries(
+    Object.entries(v as Record<string, unknown>)
+      .map(([k, list]) => [k, Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : []] as const)
+      .filter(([, list]) => list.length),
+  );
+}
+
+/** Key of a faculty member in manualSubjects: their college and name key. */
+export const manualKey = (collegeCode: string, nameKeyOf: string) => `${collegeKey(collegeCode)}|${nameKeyOf}`;
+
+function readCodeMap(v: unknown): Record<string, string> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
+  return Object.fromEntries(
+    Object.entries(v as Record<string, unknown>)
+      .filter((e): e is [string, string] => typeof e[1] === 'string')
+      .map(([from, to]) => [normaliseCode(from), normaliseCode(to)]),
+  );
+}
+
+/** The timetable's code for a form code, after the chairperson's corrections. */
+export const correctedCode = (codeMap: Readonly<Record<string, string>>, code: string) => codeMap[normaliseCode(code)] ?? code;
+
+/** The same for a subject key: the code is corrected, the elective kept ("IDC-BCA-235P#x" -> "IDC-BCA-234P#x"). */
+export function correctedKey(codeMap: Readonly<Record<string, string>>, key: string) {
+  const { code, variant } = splitSubjectKey(key);
+  return subjectKey(correctedCode(codeMap, code), variant);
+}
+
+/** A parsed form with the confirmed code corrections applied (IDC-BCA-235P -> IDC-BCA-234P). */
+export function applyCodeMap(form: ParsedForm, codeMap: Readonly<Record<string, string>>): ParsedForm {
+  if (!Object.keys(codeMap).length) return form;
+  const fix = (c: string) => correctedCode(codeMap, c);
+  const subjects = new Map<string, ParsedForm['subjects'][number]>();
+  for (const sub of form.subjects) {
+    const code = fix(sub.code);
+    const name = sub.name === sub.code ? code : sub.name;
+    const key = subjectKey(code, sub.variant);
+    const known = subjects.get(key);
+    if (!known) subjects.set(key, { ...sub, code, name });
+    else if (known.name === known.code && name !== code) known.name = name;
+  }
+  const remap = <T,>(r: Record<string, T>) => Object.fromEntries(Object.entries(r).map(([k, v]) => [fix(k), v]));
+  return {
+    ...form,
+    subjects: [...subjects.values()],
+    colleges: form.colleges.map((c) => ({
+      ...c,
+      electives: remap(c.electives),
+      unnamed: remap(c.unnamed),
+      faculty: c.faculty.map((f) => ({ ...f, subjectCodes: [...new Set(f.subjectCodes.map((k) => correctedKey(codeMap, k)))] })),
+    })),
   };
 }
 
@@ -133,7 +206,7 @@ export async function listSessions(): Promise<DutySession[]> {
 export async function createSession(title: string): Promise<DutySession> {
   const { data, error } = await supabase
     .from('duty_sessions')
-    .insert({ title, rules: { ...DEFAULT_RULES, blocked: [], otherCodes: {} } as unknown as Json })
+    .insert({ title, rules: { ...DEFAULT_RULES, blocked: [], otherCodes: {}, codeMap: {} } as unknown as Json })
     .select()
     .single();
   fail(error);
@@ -143,7 +216,214 @@ export async function createSession(title: string): Promise<DutySession> {
 /** Save the allocation rules. Other codes are kept as they are in the database. */
 export async function saveRules(sessionId: string, rules: SessionRules) {
   const current = await readSessionRules(sessionId);
-  await writeSessionRules(sessionId, { ...rules, otherCodes: current.otherCodes, showComing: current.showComing });
+  await writeSessionRules(sessionId, {
+    ...rules,
+    otherCodes: current.otherCodes,
+    showComing: current.showComing,
+    codeMap: current.codeMap,
+    manualSubjects: current.manualSubjects,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Faculty and subjects added by hand (not in the Google Form)
+
+/** Change the subjects added by hand for one person, in the exam's rules. */
+async function recordManualSubjects(sessionId: string, key: string, add: readonly string[], remove: readonly string[] = []) {
+  const current = await readSessionRules(sessionId);
+  const list = new Set(current.manualSubjects[key] ?? []);
+  add.forEach((k) => list.add(k));
+  remove.forEach((k) => list.delete(k));
+  const manualSubjects = { ...current.manualSubjects };
+  if (list.size) manualSubjects[key] = [...list];
+  else delete manualSubjects[key];
+  await writeSessionRules(sessionId, { ...current, manualSubjects });
+}
+
+export interface NewFaculty {
+  collegeId: string;
+  /** As typed, with or without "Prof." / "Dr.". */
+  name: string;
+  /** Subject keys ("CODE" or "CODE#elective"). */
+  subjects: readonly string[];
+  isSenior?: boolean;
+}
+
+/**
+ * Add a faculty member who is not in the form (or give an existing one more
+ * subjects). The same person in that college (titles, case and initials
+ * ignored) is reused, never duplicated. Returns their faculty id.
+ */
+export async function addFacultyManually(sessionId: string, input: NewFaculty): Promise<string> {
+  const person = parseNameCell(input.name).names[0];
+  if (!person) throw new Error(`"${input.name}" is not a name.`);
+  const { data: college, error: ce } = await supabase.from('duty_college_data').select('id, code').eq('id', input.collegeId).single();
+  fail(ce);
+  const { data: same, error: se } = await supabase
+    .from('duty_faculty')
+    .select('id, name, name_key, subject_codes, is_senior')
+    .eq('session_id', sessionId)
+    .eq('college_data_id', input.collegeId);
+  fail(se);
+  const existing = (same ?? []).find((f) => personKey(f.name) === personKey(person.name) || f.name_key === person.key);
+  let id: string;
+  let key: string;
+  if (existing) {
+    const subjects = [...new Set([...existing.subject_codes, ...input.subjects])];
+    const patch: Partial<DutyFaculty> = { subject_codes: subjects };
+    if (input.isSenior && !existing.is_senior) patch.is_senior = true;
+    const { data, error } = await supabase.from('duty_faculty').update(patch).eq('id', existing.id).select('id');
+    fail(error);
+    failIfNothingSaved(data, 1);
+    id = existing.id;
+    key = existing.name_key;
+  } else {
+    const { data, error } = await supabase
+      .from('duty_faculty')
+      .insert({
+        session_id: sessionId,
+        college_data_id: input.collegeId,
+        name: person.name,
+        name_key: person.key,
+        title: person.title,
+        is_visiting: person.isVisiting,
+        is_senior: !!input.isSenior,
+        subject_codes: [...new Set(input.subjects)],
+      })
+      .select('id')
+      .single();
+    fail(error);
+    id = data!.id;
+    key = person.key;
+  }
+  if (input.subjects.length) await recordManualSubjects(sessionId, manualKey(college!.code, key), input.subjects);
+  return id;
+}
+
+/**
+ * Correct a faculty member's name ("Dixita" -> "Dixita Bhimani"). Subjects
+ * added by hand move with them. Refused if the college already lists
+ * someone with that name.
+ */
+export async function renameFaculty(sessionId: string, faculty: Pick<DutyFaculty, 'id' | 'name_key' | 'college_data_id'>, newName: string) {
+  const person = parseNameCell(newName).names[0];
+  if (!person) throw new Error(`"${newName}" is not a name.`);
+  const { data: same, error: se } = await supabase
+    .from('duty_faculty')
+    .select('id, name')
+    .eq('session_id', sessionId)
+    .eq('college_data_id', faculty.college_data_id)
+    .eq('name_key', person.key);
+  fail(se);
+  if ((same ?? []).some((f) => f.id !== faculty.id)) throw new Error(`${person.name} is already listed for this college.`);
+  const { data, error } = await supabase
+    .from('duty_faculty')
+    .update({ name: person.name, name_key: person.key, title: person.title })
+    .eq('id', faculty.id)
+    .select('id');
+  fail(error);
+  failIfNothingSaved(data, 1);
+
+  const { data: college, error: ce } = await supabase.from('duty_college_data').select('code').eq('id', faculty.college_data_id).single();
+  fail(ce);
+  const current = await readSessionRules(sessionId);
+  const from = manualKey(college!.code, faculty.name_key);
+  const moved = current.manualSubjects[from];
+  if (moved && person.key !== faculty.name_key) {
+    const manualSubjects = { ...current.manualSubjects };
+    delete manualSubjects[from];
+    const to = manualKey(college!.code, person.key);
+    manualSubjects[to] = [...new Set([...(manualSubjects[to] ?? []), ...moved])];
+    await writeSessionRules(sessionId, { ...current, manualSubjects });
+  }
+}
+
+/** Give a listed faculty member a subject the form did not list. */
+export async function addFacultySubject(sessionId: string, faculty: Pick<DutyFaculty, 'id' | 'name_key' | 'subject_codes' | 'college_data_id'>, subject: string) {
+  await addFacultySubjects(sessionId, faculty, [subject]);
+}
+
+/** The same for several subjects at once (e.g. duties given by hand outside their subjects). */
+export async function addFacultySubjects(sessionId: string, faculty: Pick<DutyFaculty, 'id' | 'name_key' | 'subject_codes' | 'college_data_id'>, subjects: readonly string[]) {
+  const add = [...new Set(subjects)].filter((k) => !faculty.subject_codes.includes(k));
+  if (!add.length) return;
+  const { data, error } = await supabase
+    .from('duty_faculty')
+    .update({ subject_codes: [...faculty.subject_codes, ...add] })
+    .eq('id', faculty.id)
+    .select('id');
+  fail(error);
+  failIfNothingSaved(data, 1);
+  const { data: college, error: ce } = await supabase.from('duty_college_data').select('code').eq('id', faculty.college_data_id).single();
+  fail(ce);
+  await recordManualSubjects(sessionId, manualKey(college!.code, faculty.name_key), add);
+}
+
+/** Take back a subject that was added by hand. */
+export async function removeFacultySubject(sessionId: string, faculty: Pick<DutyFaculty, 'id' | 'name_key' | 'subject_codes' | 'college_data_id'>, subject: string) {
+  const { data, error } = await supabase
+    .from('duty_faculty')
+    .update({ subject_codes: faculty.subject_codes.filter((k) => k !== subject) })
+    .eq('id', faculty.id)
+    .select('id');
+  fail(error);
+  failIfNothingSaved(data, 1);
+  const { data: college, error: ce } = await supabase.from('duty_college_data').select('code').eq('id', faculty.college_data_id).single();
+  fail(ce);
+  await recordManualSubjects(sessionId, manualKey(college!.code, faculty.name_key), [], [subject]);
+}
+
+/**
+ * Rename form subject codes to the timetable's codes (the form says
+ * IDC-BCA-235P, the timetable IDC-BCA-234P) in the saved subjects and
+ * faculty, and remember each correction for the next form import.
+ */
+export async function saveCodeCorrections(sessionId: string, renames: readonly { from: string; to: string }[]) {
+  const todo = renames
+    .map((r) => ({ from: normaliseCode(r.from), to: normaliseCode(r.to) }))
+    .filter((r) => r.from && r.to && r.from !== r.to);
+  if (!todo.length) return;
+
+  for (const { from, to } of todo) {
+    // Every subject row of the old code (the plain code and each elective).
+    const { data: subs, error } = await supabase.from('duty_subjects').select('id, code, variant, name, is_practical').eq('session_id', sessionId).in('code', [from, to]);
+    fail(error);
+    for (const old of (subs ?? []).filter((x) => x.code === from)) {
+      const variant = old.variant ?? '';
+      const target = subs?.find((x) => x.code === to && (x.variant ?? '') === variant);
+      if (target) {
+        // Keep the form's subject name on the timetable's code.
+        if (target.name === target.code && old.name !== old.code) {
+          const { error: ue } = await supabase.from('duty_subjects').update({ name: old.name }).eq('id', target.id);
+          fail(ue);
+        }
+        const { error: de } = await supabase.from('duty_subjects').delete().eq('id', old.id);
+        fail(de);
+      } else {
+        const { error: ue } = await supabase
+          .from('duty_subjects')
+          .update({ code: to, name: old.name === old.code ? to : old.name, is_practical: true })
+          .eq('id', old.id);
+        fail(ue);
+      }
+    }
+  }
+
+  // Faculty subject keys: the code changes, the elective stays.
+  const fix = Object.fromEntries(todo.map((r) => [r.from, r.to]));
+  const { data: fac, error: fe } = await supabase.from('duty_faculty').select('id, subject_codes').eq('session_id', sessionId);
+  fail(fe);
+  for (const f of fac ?? []) {
+    const codes = [...new Set(f.subject_codes.map((k) => correctedKey(fix, k)))];
+    if (codes.length === f.subject_codes.length && codes.every((c, i) => c === f.subject_codes[i])) continue;
+    const { error: ue } = await supabase.from('duty_faculty').update({ subject_codes: codes }).eq('id', f.id);
+    fail(ue);
+  }
+
+  const current = await readSessionRules(sessionId);
+  const codeMap = { ...current.codeMap };
+  for (const { from, to } of todo) codeMap[from] = to;
+  await writeSessionRules(sessionId, { ...current, codeMap });
 }
 
 /** Set which colleges see "Examiners coming to our college". */
@@ -241,11 +521,13 @@ export async function loadSessionData(sessionId: string): Promise<SessionData> {
  * college figures but never touches what the chairperson set by hand
  * (senior, available, college link, full name).
  */
-export async function saveFormImport(sessionId: string, form: ParsedForm) {
+export async function saveFormImport(sessionId: string, parsed: ParsedForm) {
+  const rules = await readSessionRules(sessionId);
+  const form = applyCodeMap(parsed, rules.codeMap);
   if (form.subjects.length) {
     const { error } = await supabase.from('duty_subjects').upsert(
-      form.subjects.map((s) => ({ session_id: sessionId, code: s.code, name: s.name, is_practical: s.isPractical })),
-      { onConflict: 'session_id,code' },
+      form.subjects.map((s) => ({ session_id: sessionId, code: s.code, variant: s.variant, name: s.name, is_practical: s.isPractical })),
+      { onConflict: 'session_id,code,variant' },
     );
     fail(error);
   }
@@ -276,7 +558,8 @@ export async function saveFormImport(sessionId: string, form: ParsedForm) {
       name_key: f.key,
       title: f.title,
       is_visiting: f.isVisiting,
-      subject_codes: f.subjectCodes,
+      // Subjects added by hand are kept when the form is imported again.
+      subject_codes: [...new Set([...f.subjectCodes, ...(rules.manualSubjects[manualKey(c.code, f.key)] ?? [])])],
     })),
   );
   if (faculty.length) {
@@ -322,12 +605,15 @@ export async function saveTimetable(sessionId: string, rows: TimetableRow[], lin
   }
 
   // Subjects that are in the timetable but not in the form headers.
-  const known = new Set(subjects.map((s) => s.code));
-  const extra = [...new Set(rows.map((r) => r.subjectCode))].filter((c) => !known.has(c));
+  const known = new Set(subjects.map((s) => subjectKey(s.code, s.variant)));
+  const extra = [...new Set(rows.map((r) => subjectKey(r.subjectCode, r.subjectVariant)))].filter((k) => !known.has(k)).map(splitSubjectKey);
   if (extra.length) {
     const { error } = await supabase
       .from('duty_subjects')
-      .upsert(extra.map((code) => ({ session_id: sessionId, code, name: code, is_practical: true })), { onConflict: 'session_id,code' });
+      .upsert(
+        extra.map(({ code, variant }) => ({ session_id: sessionId, code, variant, name: code, is_practical: true })),
+        { onConflict: 'session_id,code,variant', ignoreDuplicates: true },
+      );
     fail(error);
   }
 
@@ -339,6 +625,7 @@ export async function saveTimetable(sessionId: string, rows: TimetableRow[], lin
       exam_date: r.date,
       centre_id: centreId(r.centreCode),
       subject_code: r.subjectCode,
+      subject_variant: r.subjectVariant,
       batch: r.batch,
       seat_from: r.seatFrom,
       seat_to: r.seatTo,
@@ -393,6 +680,7 @@ export async function saveAllocation(sessionId: string, duties: Duty[]) {
       exam_date: d.date,
       centre_id: d.centreId,
       subject_code: d.subjectCode,
+      subject_variant: d.variant ?? '',
       faculty_id: d.facultyId,
       seat_role: d.seatRole,
     })),
@@ -403,13 +691,14 @@ export async function saveAllocation(sessionId: string, duties: Duty[]) {
 /** Fill one empty seat by hand. */
 export async function addDuty(
   sessionId: string,
-  d: { date: string; centreId: string; subjectCode: string; facultyId: string; seatRole: 'senior' | 'junior' },
+  d: { date: string; centreId: string; subjectCode: string; variant?: string; facultyId: string; seatRole: 'senior' | 'junior' },
 ) {
   const { error } = await supabase.from('duty_assignments').insert({
     session_id: sessionId,
     exam_date: d.date,
     centre_id: d.centreId,
     subject_code: d.subjectCode,
+    subject_variant: d.variant ?? '',
     faculty_id: d.facultyId,
     seat_role: d.seatRole,
   });

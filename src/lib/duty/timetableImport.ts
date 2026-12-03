@@ -3,6 +3,7 @@
 
 import { isCodePrefix } from './collegeLink';
 import { cleanCollegeCode, collegeKey, editDistance } from './names';
+import { normaliseHeader } from './codes';
 import { normalizeSubjectCode, toInt, type ImportWarning } from './formImport';
 
 export interface TimetableRow {
@@ -11,6 +12,13 @@ export interface TimetableRow {
   centreCode: string;
   centreKey: string;
   subjectCode: string;
+  /** Subject name as typed in an optional "Subject Name" column, e.g. "Graphics and Animation". */
+  subjectName: string | null;
+  /**
+   * Elective of this batch (normalised name, "" for an ordinary subject).
+   * Set on import from the subject name or by the chairperson; see electives.ts.
+   */
+  subjectVariant: string;
   batch: string | null;
   seatFrom: string | null;
   seatTo: string | null;
@@ -72,8 +80,13 @@ export function seatCount(from: unknown, to: unknown): number | null {
   return n > 0 ? n : null;
 }
 
+/** The first header matching the first pattern that matches any header (patterns in order of preference). */
 function headerIndex(headers: unknown[], ...patterns: RegExp[]) {
-  return headers.findIndex((h) => patterns.some((p) => p.test(String(h ?? '').trim())));
+  for (const p of patterns) {
+    const i = headers.findIndex((h) => p.test(normaliseHeader(h)));
+    if (i >= 0) return i;
+  }
+  return -1;
 }
 
 export function parseTimetable(rows: unknown[][]): ParsedTimetable {
@@ -85,6 +98,7 @@ export function parseTimetable(rows: unknown[][]): ParsedTimetable {
   const iDate = headerIndex(h, /^date/i);
   const iCentre = headerIndex(h, /^cent(re|er)/i, /^college/i);
   const iSubject = headerIndex(h, /subject\s*code/i, /^subject/i, /^paper/i);
+  const iName = headerIndex(h.map((x, i) => (i === iSubject ? null : x)), /subject\s*name/i, /^(elective|selective)/i, /^subject$/i);
   const iBatch = headerIndex(h, /^batch/i);
   const iFrom = headerIndex(h, /seat\s*from/i, /^from/i);
   const iTo = headerIndex(h, /seat\s*to/i, /^to$/i);
@@ -122,6 +136,8 @@ export function parseTimetable(rows: unknown[][]): ParsedTimetable {
       centreCode,
       centreKey: collegeKey(centreCode),
       subjectCode,
+      subjectName: iName >= 0 ? normaliseHeader(row[iName]) || null : null,
+      subjectVariant: '',
       batch: iBatch >= 0 ? String(row[iBatch] ?? '').trim() || null : null,
       seatFrom,
       seatTo,

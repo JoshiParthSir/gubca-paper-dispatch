@@ -19,7 +19,17 @@ export interface NameCellResult {
   names: CleanName[];
   /** Human-readable notes for the chairperson, e.g. skipped placeholders. */
   warnings: string[];
+  /**
+   * Entries that are not a person's name ("Visiting", "VISITING FACULTY",
+   * "NA", "-"), as typed. They mean "no named faculty" for that subject and
+   * are listed in the import report instead of being silently dropped.
+   */
+  unnamed: string[];
 }
+
+/** NFKC and odd spaces (non-breaking, zero-width) to plain spaces; line breaks are kept as they separate names. */
+const cleanUnicode = (s: string) =>
+  s.normalize('NFKC').replace(/[\u00A0\u2000-\u200B\u202F\u205F\u3000\uFEFF]/g, ' ').replace(/[\u2010-\u2015\u2212]/g, '-');
 
 const SEPARATORS = /\s*(?:,|&|;|\/|\+|\||\n|\band\b)\s*/i;
 const TITLE_WORD = String.raw`(?:dr|prof|professor|mr|mrs|ms|miss|shri|smt)\b\.?`;
@@ -89,21 +99,24 @@ export function cleanOneName(raw: string): { value: CleanName | null; warning?: 
 export function parseNameCell(cell: unknown): NameCellResult {
   const names: CleanName[] = [];
   const warnings: string[] = [];
-  if (cell === null || cell === undefined) return { names, warnings };
-  const whole = String(cell).trim();
-  if (!whole) return { names, warnings };
+  const unnamed: string[] = [];
+  if (cell === null || cell === undefined) return { names, warnings, unnamed };
+  const whole = cleanUnicode(String(cell)).trim();
+  if (!whole) return { names, warnings, unnamed };
   // Check the whole cell first so "N/A" is not split on the slash.
   if (PLACEHOLDER.test(whole)) {
     warnings.push(cleanOneName(whole).warning ?? `"${whole}" is not a name, skipped`);
-    return { names, warnings };
+    unnamed.push(whole);
+    return { names, warnings, unnamed };
   }
   const marked = whole.replace(NUMBERING, ', ').replace(TITLE_MID, ', ');
   for (const part of marked.split(SEPARATORS)) {
     const { value, warning } = cleanOneName(part);
     if (warning) warnings.push(warning);
+    if (!value && part.trim()) unnamed.push(part.replace(/\s+/g, ' ').trim());
     if (value && !names.some((n) => n.key === value.key)) names.push(value);
   }
-  return { names, warnings };
+  return { names, warnings, unnamed };
 }
 
 /**

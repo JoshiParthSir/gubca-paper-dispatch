@@ -17,6 +17,8 @@ export interface LetterDutyRow {
   centreCode: string;
   centreName: string;
   subjectCode: string;
+  /** Elective of the duty ("" or missing for an ordinary subject); two electives can share a code. */
+  subjectVariant?: string;
   subject: string;
   students: number;
   batches: number;
@@ -81,8 +83,9 @@ export const printCode = (code: string) => code.replace(/(\d)([A-Z])$/, '$1 $2')
 export function subjectList(duties: readonly LetterDutyRow[]): string {
   const seen = new Map<string, string>();
   for (const d of duties) {
-    if (!seen.has(d.subjectCode)) {
-      seen.set(d.subjectCode, d.subject && d.subject !== d.subjectCode ? `${d.subject} (${printCode(d.subjectCode)})` : printCode(d.subjectCode));
+    const k = `${d.subjectCode}#${d.subjectVariant ?? ''}`;
+    if (!seen.has(k)) {
+      seen.set(k, d.subject && d.subject !== d.subjectCode ? `${d.subject} (${printCode(d.subjectCode)})` : printCode(d.subjectCode));
     }
   }
   const items = [...seen.values()];
@@ -96,7 +99,7 @@ export function buildLetter({ faculty, college, duties, settings, contacts, refN
   const rows = [...duties].sort((a, b) => a.date.localeCompare(b.date) || a.centreCode.localeCompare(b.centreCode));
   const all = examSubjects?.length
     ? [...examSubjects].sort((a, b) => a.code.localeCompare(b.code))
-    : [...new Map(rows.map((d) => [d.subjectCode, { code: d.subjectCode, name: d.subject }])).values()];
+    : [...new Map(rows.map((d) => [`${d.subjectCode}#${d.subjectVariant ?? ''}`, { code: d.subjectCode, name: d.subject }])).values()];
   const activeRows = rows.some((d) => !d.cancelled) ? rows.filter((d) => !d.cancelled) : rows;
   const values: Record<string, string> = {
     title: faculty.title,
@@ -108,7 +111,7 @@ export function buildLetter({ faculty, college, duties, settings, contacts, refN
     examMonth: settings.examMonth,
     subjects: subjectList(activeRows),
     allSubjects: joinAnd(all.map((x) => (x.name && x.name !== x.code ? `${tableSubject(x.name)} (${printCode(x.code)})` : printCode(x.code)))),
-    allCodes: joinAnd(all.map((x) => printCode(x.code))),
+    allCodes: joinAnd([...new Set(all.map((x) => printCode(x.code)))]),
     semesterShort: settings.semesterLabel.replace(/\s+(\d)/, '-$1'),
     rate: settings.ratePerStudent ? String(settings.ratePerStudent) : '',
     billLastDate: settings.billLastDate ? fmtLongDate(settings.billLastDate) : '',
@@ -198,10 +201,22 @@ export function letterText(c: LetterContent): string {
 // Duty rows from the session data
 
 export interface DutySource {
-  assignments: readonly { faculty_id: string; exam_date: string; centre_id: string; subject_code: string; status: string }[];
-  timetable: readonly { exam_date: string; centre_id: string; subject_code: string; students: number | null }[];
+  assignments: readonly { faculty_id: string; exam_date: string; centre_id: string; subject_code: string; subject_variant?: string | null; status: string }[];
+  timetable: readonly { exam_date: string; centre_id: string; subject_code: string; subject_variant?: string | null; students: number | null }[];
   colleges: readonly { id: string; code: string; full_name: string | null; raw_name: string }[];
-  subjects: readonly { code: string; name: string }[];
+  subjects: readonly { code: string; variant?: string | null; name: string }[];
+}
+
+/** Key of one duty slot: date + centre + subject + elective. */
+const slotOf = (date: string, centre: string, code: string, variant?: string | null) => `${date}|${centre}|${code}|${variant ?? ''}`;
+
+/** Display name of a subject (+ elective) from the session's subjects. */
+export function subjectNameOf(subjects: DutySource['subjects'], code: string, variant?: string | null): string {
+  const v = variant ?? '';
+  const s = subjects.find((x) => x.code === code && (x.variant ?? '') === v);
+  if (s && s.name && s.name !== code) return s.name;
+  if (v) return v.replace(/\b([a-z])/g, (c) => c.toUpperCase()).replace(/\b(And|Of|Using|In|For|The|To)\b/g, (w) => w.toLowerCase());
+  return subjects.find((x) => x.code === code && !(x.variant ?? ''))?.name ?? code;
 }
 
 export const collegeName = (c: { code: string; full_name: string | null; raw_name: string } | undefined) =>
@@ -210,10 +225,9 @@ export const collegeName = (c: { code: string; full_name: string | null; raw_nam
 /** Active duties per faculty id, as letter rows. */
 export function dutyRowsByFaculty(src: DutySource): Map<string, LetterDutyRow[]> {
   const college = new Map(src.colleges.map((c) => [c.id, c]));
-  const subject = new Map(src.subjects.map((s) => [s.code, s.name]));
   const slot = new Map<string, { students: number; batches: number }>();
   for (const t of src.timetable) {
-    const k = `${t.exam_date}|${t.centre_id}|${t.subject_code}`;
+    const k = slotOf(t.exam_date, t.centre_id, t.subject_code, t.subject_variant);
     const s = slot.get(k) ?? { students: 0, batches: 0 };
     s.students += t.students ?? 0;
     s.batches += 1;
@@ -223,13 +237,14 @@ export function dutyRowsByFaculty(src: DutySource): Map<string, LetterDutyRow[]>
   for (const a of src.assignments) {
     if (a.status !== 'active' && a.status !== 'cancelled') continue;
     const c = college.get(a.centre_id);
-    const s = slot.get(`${a.exam_date}|${a.centre_id}|${a.subject_code}`) ?? { students: 0, batches: 0 };
+    const s = slot.get(slotOf(a.exam_date, a.centre_id, a.subject_code, a.subject_variant)) ?? { students: 0, batches: 0 };
     const row: LetterDutyRow = {
       date: a.exam_date,
       centreCode: c?.code ?? '',
       centreName: collegeName(c),
       subjectCode: a.subject_code,
-      subject: subject.get(a.subject_code) ?? a.subject_code,
+      ...(a.subject_variant ? { subjectVariant: a.subject_variant } : {}),
+      subject: subjectNameOf(src.subjects, a.subject_code, a.subject_variant),
       students: s.students,
       batches: s.batches,
       ...(a.status === 'cancelled' ? { cancelled: true } : {}),
@@ -257,8 +272,8 @@ export function dutyRowsByFaculty(src: DutySource): Map<string, LetterDutyRow[]>
 /** Whether any of these rows is a duty still to be done. */
 export const hasActiveDuty = (rows: readonly LetterDutyRow[]) => rows.some((r) => !r.cancelled);
 
-function dutyKey(d: { date: string; centreCode: string; subjectCode: string }) {
-  return `${d.date}|${d.centreCode}|${d.subjectCode}`;
+function dutyKey(d: { date: string; centreCode: string; subjectCode: string; subjectVariant?: string }) {
+  return `${d.date}|${d.centreCode}|${d.subjectCode}|${d.subjectVariant ?? ''}`;
 }
 const matchKey = (d: LetterDutyRow) => `${dutyKey(d)}|${d.cancelled ? 'cancelled' : ''}`;
 

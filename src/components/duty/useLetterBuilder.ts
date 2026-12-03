@@ -11,6 +11,7 @@ import {
 } from '@/lib/duty/letterSettings';
 import { loadContacts, previousLetterSettings, type DutySession, type SessionData } from '@/lib/duty/store';
 import { useLookups } from './lookups';
+import { keyCode } from '@/lib/duty/codes';
 
 const todayIso = () => {
   const d = new Date();
@@ -39,7 +40,7 @@ export function useLetterBuilder(session: DutySession, data: SessionData, onErro
   const { college, faculty, subject, practicalCodes } = useLookups(data);
   // Every practical of the exam, for the guidelines ("{{allSubjects}}").
   const examSubjects = useMemo(
-    () => practicalCodes.map((code) => ({ code, name: subject.get(code)?.name ?? code })),
+    () => practicalCodes.map((key) => ({ code: keyCode(key), name: subject.get(key)?.name ?? keyCode(key) })),
     [practicalCodes, subject],
   );
 

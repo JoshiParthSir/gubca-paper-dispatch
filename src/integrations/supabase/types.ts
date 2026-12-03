@@ -246,6 +246,7 @@ export type Database = {
           session_id: string
           status: string
           subject_code: string
+          subject_variant: string
         }
         Insert: {
           cancel_reason?: string | null
@@ -262,6 +263,7 @@ export type Database = {
           session_id: string
           status?: string
           subject_code: string
+          subject_variant?: string
         }
         Update: {
           cancel_reason?: string | null
@@ -278,6 +280,7 @@ export type Database = {
           session_id?: string
           status?: string
           subject_code?: string
+          subject_variant?: string
         }
         Relationships: [
           {
@@ -363,6 +366,48 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      duty_email_log: {
+        Row: {
+          college_code: string
+          college_data_id: string | null
+          error: string | null
+          id: string
+          letter_ids: string[]
+          recipients: string[]
+          sent_at: string
+          sent_by: string | null
+          session_id: string
+          status: string
+          subject: string
+        }
+        Insert: {
+          college_code?: string
+          college_data_id?: string | null
+          error?: string | null
+          id?: string
+          letter_ids?: string[]
+          recipients?: string[]
+          sent_at?: string
+          sent_by?: string | null
+          session_id: string
+          status: string
+          subject?: string
+        }
+        Update: {
+          college_code?: string
+          college_data_id?: string | null
+          error?: string | null
+          id?: string
+          letter_ids?: string[]
+          recipients?: string[]
+          sent_at?: string
+          sent_by?: string | null
+          session_id?: string
+          status?: string
+          subject?: string
+        }
+        Relationships: []
       }
       duty_faculty: {
         Row: {
@@ -548,6 +593,7 @@ export type Database = {
           is_practical: boolean
           name: string
           session_id: string
+          variant: string
         }
         Insert: {
           code: string
@@ -555,6 +601,7 @@ export type Database = {
           is_practical?: boolean
           name: string
           session_id: string
+          variant?: string
         }
         Update: {
           code?: string
@@ -562,6 +609,7 @@ export type Database = {
           is_practical?: boolean
           name?: string
           session_id?: string
+          variant?: string
         }
         Relationships: [
           {
@@ -584,6 +632,7 @@ export type Database = {
           session_id: string
           students: number | null
           subject_code: string
+          subject_variant: string
         }
         Insert: {
           batch?: string | null
@@ -595,6 +644,7 @@ export type Database = {
           session_id: string
           students?: number | null
           subject_code: string
+          subject_variant?: string
         }
         Update: {
           batch?: string | null
@@ -606,6 +656,7 @@ export type Database = {
           session_id?: string
           students?: number | null
           subject_code?: string
+          subject_variant?: string
         }
         Relationships: [
           {

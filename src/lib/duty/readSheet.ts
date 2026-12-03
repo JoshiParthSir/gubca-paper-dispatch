@@ -17,6 +17,18 @@ export async function readSheetRows(file: File): Promise<unknown[][]> {
   return XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[first], { header: 1, raw: true, defval: null, blankrows: false });
 }
 
+/** Every sheet of an uploaded workbook, as rows of cells, in sheet order. */
+export async function readWorkbookRows(file: File): Promise<{ name: string; rows: unknown[][] }[]> {
+  if (file.size > MAX_SHEET_BYTES) throw new Error('File is larger than 5 MB.');
+  if (!/\.(xlsx|xls)$/i.test(file.name)) throw new Error('Please upload the allocation as an .xlsx or .xls file.');
+  const XLSX = await import('xlsx');
+  const wb = XLSX.read(await file.arrayBuffer(), { cellDates: true, dense: true });
+  return wb.SheetNames.map((name) => ({
+    name,
+    rows: XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[name], { header: 1, raw: true, defval: null, blankrows: false }),
+  }));
+}
+
 /** Download an empty timetable template with the expected headers. */
 export async function downloadTimetableTemplate() {
   const XLSX = await import('xlsx');

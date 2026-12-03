@@ -7,7 +7,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Loader2 } from 'lucide-react';
-import { checkDuty, personIndex } from '@/lib/duty/allocate';
+import { batchLabel, checkDuty, personIndex, slotSubject } from '@/lib/duty/allocate';
 import { samePersonKey } from '@/lib/duty/names';
 import { facultyTier, TIER_ORDER } from '@/lib/duty/pools';
 import { useAuth } from '@/hooks/useAuth';
@@ -17,13 +17,17 @@ import {
 } from '@/lib/duty/store';
 import type { LetterBuilder } from './useLetterBuilder';
 import { RankBadge, TierBadge } from './shared';
-import { fmtDate, useLookups } from './lookups';
+import { fmtDate, subjectName, useLookups } from './lookups';
 
 /** The seat being changed: an existing duty, or an empty seat to fill. */
 export interface SeatTarget {
   date: string;
   centreId: string;
   subjectCode: string;
+  /** Elective of the duty ("" for an ordinary subject). */
+  variant?: string;
+  /** Batch labels of the duty, so one examiner can take two electives' batches at one centre. */
+  batches?: readonly string[];
   seatRole: 'senior' | 'junior';
   assignment: DutyAssignment | null;
 }
@@ -66,7 +70,22 @@ export function DutyChangeDialog({ sessionId, target, data, rules, published, on
   const candidates = useMemo(() => {
     if (!target) return [];
     const active = data.assignments.filter((a) => a.status === 'active' && a.id !== target.assignment?.id);
-    const others = active.map((a) => ({ date: a.exam_date, facultyId: a.faculty_id }));
+    // Batch labels of every slot, so the same centre on the same day is
+    // allowed when the batches differ (Tableau B1, Graphics B2).
+    const batchesOf = new Map<string, string[]>();
+    for (const t of data.timetable) {
+      const k = `${t.exam_date}|${t.centre_id}|${t.subject_code}|${t.subject_variant ?? ''}`;
+      const label = batchLabel(t.batch);
+      if (!batchesOf.has(k)) batchesOf.set(k, []);
+      if (label && !batchesOf.get(k)!.includes(label)) batchesOf.get(k)!.push(label);
+    }
+    const others = active.map((a) => ({
+      date: a.exam_date,
+      facultyId: a.faculty_id,
+      centreId: a.centre_id,
+      batches: batchesOf.get(`${a.exam_date}|${a.centre_id}|${a.subject_code}|${a.subject_variant ?? ''}`) ?? [],
+    }));
+    const targetKey = slotSubject(target);
     const blocked = new Map<string, Set<string>>();
     for (const b of rules.blocked) {
       if (!blocked.has(b.facultyId)) blocked.set(b.facultyId, new Set());
@@ -83,7 +102,7 @@ export function DutyChangeDialog({ sessionId, target, data, rules, published, on
       .filter((f) => f.id !== target.assignment?.faculty_id)
       .map((f) => {
         const problems = checkDuty(
-          { date: target.date, centreId: target.centreId, facultyId: f.id },
+          { date: target.date, centreId: target.centreId, facultyId: f.id, batches: target.batches ?? [] },
           { id: f.id, collegeId: f.college_data_id, isSenior: f.is_senior, isVisiting: f.is_visiting, isAvailable: f.is_available, subjectCodes: f.subject_codes },
           others,
           rules,
@@ -94,7 +113,7 @@ export function DutyChangeDialog({ sessionId, target, data, rules, published, on
         return {
           f,
           problems,
-          tier: facultyTier(f.subject_codes, target.subjectCode, practicalCodes),
+          tier: facultyTier(f.subject_codes, targetKey, practicalCodes),
           duties: others.filter((o) => people.person(o.facultyId) === people.person(f.id)).length,
         };
       })
@@ -122,7 +141,7 @@ export function DutyChangeDialog({ sessionId, target, data, rules, published, on
   const submit = async (removeOnly = false) => {
     if (!removeOnly && chosen?.problems.length && !confirm(`${chosen.f.name}: ${chosen.problems.join(', ')}. Give the duty anyway?`)) return;
     if (!removeOnly && chosen && chosen.tier !== 'subject'
-      && !confirm(`${chosen.f.name} does not teach ${subject.get(target.subjectCode)?.name ?? target.subjectCode}. Give the duty anyway?`)) return;
+      && !confirm(`${chosen.f.name} does not teach ${subjectName(subject, target.subjectCode, target.variant)}. Give the duty anyway?`)) return;
     // Letters follow the change: the old examiner's letter is replaced with
     // the duties left (or removed), the new examiner's letter gets the duty
     // (or a new letter is made, finalised and sent like the one it replaces).
@@ -148,7 +167,7 @@ export function DutyChangeDialog({ sessionId, target, data, rules, published, on
     setSaving(true);
     try {
       if (!target.assignment) {
-        await addDuty(sessionId, { date: target.date, centreId: target.centreId, subjectCode: target.subjectCode, facultyId: pick, seatRole: target.seatRole });
+        await addDuty(sessionId, { date: target.date, centreId: target.centreId, subjectCode: target.subjectCode, variant: target.variant ?? '', facultyId: pick, seatRole: target.seatRole });
         await followLetters('Seat filled');
       } else if (mode === 'cancel') {
         await cancelDuty(target.assignment.id, removeOnly ? null : pick, reason.trim());
@@ -180,7 +199,7 @@ export function DutyChangeDialog({ sessionId, target, data, rules, published, on
         <DialogHeader>
           <DialogTitle>{target.assignment ? 'Change examiner' : 'Fill empty seat'}</DialogTitle>
           <DialogDescription>
-            {fmtDate(target.date)} · {centre?.code} · {subject.get(target.subjectCode)?.name ?? target.subjectCode} · {target.seatRole === 'senior' ? 'Senior seat' : 'Junior seat'}
+            {fmtDate(target.date)} · {centre?.code} · {subjectName(subject, target.subjectCode, target.variant)} · {target.seatRole === 'senior' ? 'Senior seat' : 'Junior seat'}
             {current && <> · now: <b>{current.title} {current.name}</b></>}
           </DialogDescription>
         </DialogHeader>
