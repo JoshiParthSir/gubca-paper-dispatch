@@ -76,8 +76,12 @@ function toHtml(text: string) {
 /** Mail errors in words the chairperson can act on. */
 function mailError(e) {
   const m = String(e?.message ?? e)
-  if (/535|auth|username and password not accepted|invalid login/i.test(m)) {
-    return 'The mail server refused the username or password. For Gmail / Google Workspace use an App Password (Google Account -> Security -> 2-Step Verification -> App passwords), not your normal password.'
+  const said = (e?.response ? String(e.response) : m).replace(/\s+/g, ' ').substring(0, 160)
+  if (/\b534\b|application-specific password required/i.test(m + said)) {
+    return `Gmail needs an App Password here, not your normal Gmail password. Turn on 2-Step Verification, create an App Password at myaccount.google.com/apppasswords, and paste its 16 letters into Settings. (Gmail said: ${said})`
+  }
+  if (/\b535\b|username and password not accepted|invalid login|auth/i.test(m + said)) {
+    return `Gmail refused the login. Check that Username is your full Gmail address and the password is a current App Password (16 letters, from myaccount.google.com/apppasswords). An App Password stops working if you change your Google password. (Gmail said: ${said})`
   }
   if (/ETIMEDOUT|ECONNREFUSED|timeout|connect/i.test(m)) {
     return `Could not connect to the mail server (${m}). Use port 465 (SSL); ports 25 and 587 are blocked on this server.`
@@ -136,7 +140,9 @@ Deno.serve(handler(async (req) => {
       updated_at: new Date().toISOString(),
       updated_by: user.id,
     }
-    const password = typeof body.password === 'string' ? body.password : ''
+    // Google shows App Passwords as "abcd efgh ijkl mnop"; the spaces are not part of it.
+    let password = typeof body.password === 'string' ? body.password.trim() : ''
+    if (/(^|\.)(gmail|googlemail)\.com$/i.test(host)) password = password.replace(/\s+/g, '')
     if (password) {
       if (password.length > 200) throw new HttpError(400, 'Password is too long.')
       row.password_enc = await encryptSecret(await importKey(Deno.env.get('DUTY_MAIL_KEY')), password)

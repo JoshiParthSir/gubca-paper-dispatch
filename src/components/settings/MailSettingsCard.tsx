@@ -135,7 +135,9 @@ export function MailSettingsCard() {
                 </div>
                 <p className="text-xs text-muted-foreground">
                   {saved?.has_password ? <Badge variant="secondary" className="mr-1">Saved, encrypted</Badge> : null}
-                  Gmail / Google Workspace: turn on 2-Step Verification and create an App Password (Google Account, Security, App passwords). Your normal password will not work.
+                  Gmail: your normal password will not work. Turn on 2-Step Verification, then create an App Password at{' '}
+                  <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noreferrer" className="underline">myaccount.google.com/apppasswords</a>{' '}
+                  and paste its 16 letters here (spaces are fine).
                 </p>
               </div>
               <div className="space-y-1">
